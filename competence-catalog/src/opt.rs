@@ -279,3 +279,87 @@ pub fn list_schedule(e: &Expr) -> Vec<usize> {
 pub fn dag_size(e: &Expr) -> usize {
     dag(e).len()
 }
+
+/// Calibrated per-node latency from the Horowitz/Agner prior (costdata): mul=3, add/sub=1.
+fn lat_op(op: &str) -> u32 {
+    let t = crate::costdata::horowitz_table();
+    let want = match op {
+        "*" => crate::placement::Prim::Mul,
+        _ => crate::placement::Prim::Add,
+    };
+    t.iter().find(|c| c.prim == want).map(|c| c.latency_cycles).unwrap_or(1)
+}
+
+fn dag_lat(e: &Expr) -> (Vec<DNode>, Vec<u32>) {
+    fn build(e: &Expr, nodes: &mut Vec<DNode>, lat: &mut Vec<u32>, memo: &mut HashMap<String, usize>) -> usize {
+        let k = crate::library::key(e);
+        if let Some(&i) = memo.get(&k) { return i; }
+        let (node, l) = match e {
+            Expr::Bin(op, a, b, _) => {
+                let x = build(a, nodes, lat, memo);
+                let y = build(b, nodes, lat, memo);
+                (DNode::Bin(x, y), lat_op(op))
+            }
+            Expr::Neg(a, _) => (DNode::Un(build(a, nodes, lat, memo)), 1),
+            _ => (DNode::Leaf, 1),
+        };
+        let i = nodes.len();
+        nodes.push(node);
+        lat.push(l);
+        memo.insert(k, i);
+        i
+    }
+    let mut nodes = Vec::new();
+    let mut lat = Vec::new();
+    let mut memo = HashMap::new();
+    build(e, &mut nodes, &mut lat, &mut memo);
+    (nodes, lat)
+}
+
+/// Latency-aware (critical-path) list scheduler: priority = calibrated latency height, so long
+/// mul chains start early. Returns a topological order.
+pub fn latency_schedule(e: &Expr) -> Vec<usize> {
+    let (nodes, lat) = dag_lat(e);
+    let n = nodes.len();
+    let mut h = vec![0u32; n];
+    for i in 0..n {
+        h[i] = lat[i] + children(&nodes[i]).iter().map(|c| h[*c]).max().unwrap_or(0);
+    }
+    let mut done = vec![false; n];
+    let mut order = Vec::new();
+    for _ in 0..n {
+        let mut best: Option<usize> = None;
+        for i in 0..n {
+            if !done[i] && children(&nodes[i]).iter().all(|c| done[*c]) {
+                if best.map(|b| h[i] > h[b]).unwrap_or(true) { best = Some(i); }
+            }
+        }
+        let i = best.expect("DAG has a cycle");
+        done[i] = true;
+        order.push(i);
+    }
+    order
+}
+
+/// Single-issue makespan (cycles) of a schedule under calibrated latencies: one node issues per
+/// cycle, a node starts no earlier than its cycle slot and all children's finishes.
+pub fn schedule_makespan(e: &Expr, order: &[usize]) -> u32 {
+    let (nodes, lat) = dag_lat(e);
+    let mut finish = vec![0u32; nodes.len()];
+    let mut makespan = 0u32;
+    for (cycle, &i) in order.iter().enumerate() {
+        let ready = children(&nodes[i]).iter().map(|c| finish[*c]).max().unwrap_or(0);
+        let start = (cycle as u32).max(ready);
+        finish[i] = start + lat[i];
+        makespan = makespan.max(finish[i]);
+    }
+    makespan
+}
+
+/// Modulo-scheduling minimum initiation interval: max(resource bound ceil(uops/width), recurrence
+/// bound). A loop-carried recurrence of distance 1 and latency L forces II >= L, so pipelining
+/// cannot beat the recurrence — the honest bound on software pipelining.
+pub fn modulo_mii(total_uops: usize, issue_width: usize, rec_bound: usize) -> usize {
+    let res = (total_uops + issue_width - 1) / issue_width.max(1);
+    res.max(rec_bound)
+}

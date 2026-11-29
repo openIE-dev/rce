@@ -75,6 +75,20 @@ fn graph_coloring_allocation_and_list_schedule() {
 }
 
 #[test]
+fn latency_scheduler_and_modulo_bound() {
+    use competence_catalog::opt::{dag_size, latency_schedule, list_schedule, modulo_mii, schedule_makespan};
+    let e = lift_expr("a*(b*(c*(a*(b*c))))").unwrap();
+    let lat = latency_schedule(&e);
+    let naive: Vec<usize> = (0..dag_size(&e)).collect();
+    // Calibrated latency-aware scheduling must not be worse than naive or height-only order.
+    assert!(schedule_makespan(&e, &lat) <= schedule_makespan(&e, &naive));
+    assert!(schedule_makespan(&e, &lat) <= schedule_makespan(&e, &list_schedule(&e)));
+    // Modulo MII = max(resource bound, recurrence bound).
+    assert_eq!(modulo_mii(10, 2, 1), 5);
+    assert_eq!(modulo_mii(3, 2, 4), 4);
+}
+
+#[test]
 fn trig_tan_half_angle_fragment() {
     // sin^2+cos^2 = 1 and the tan half-angle identity, decided for all inputs (where defined).
     assert_eq!(symbolically_equivalent("sin(a)*sin(a)+cos(a)*cos(a)", "1"), Some(true));
