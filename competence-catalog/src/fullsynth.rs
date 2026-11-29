@@ -8,7 +8,8 @@
 
 use rce_spec_check::ast::Expr;
 
-use crate::library::learn_library;
+use crate::library::{compressed_length, description_length, learn_library};
+use crate::scale::reuse_curve;
 use crate::worldmodel::{plan, Plan};
 
 /// A synthesis result: the verified plan (if found) and the library of learned abstractions.
@@ -23,4 +24,46 @@ pub fn synthesize_full(start: &str, goal: i128, corpus: &[Expr], beam: usize, de
     let library = learn_library(corpus, 2);
     let p = plan(start, goal, beam, depth);
     Synthesis { plan: p, library }
+}
+
+/// A production-scale measurement of the deterministic synthesis core (the learned/JEPA scale
+/// engine remains the held-last frontier). Reports library compression of the corpus, gate-verified
+/// synthesis success over a goal battery, and the Law-of-Coding reuse falsifier (cost/act falls as
+/// owned competence grows). Hits are real lookups; per-act cost is the gear prior, labelled Modelled.
+#[derive(Debug, Clone)]
+pub struct ScaleReport {
+    pub corpus_size: usize,
+    pub orig_len: usize,
+    pub compressed_len: usize,
+    pub library_size: usize,
+    pub goals: usize,
+    pub solved: usize,
+    pub reuse: Vec<(usize, f64, f64)>,
+}
+
+pub fn scale_report(
+    corpus: &[Expr],
+    goals: &[(&str, i128)],
+    owned: &[String],
+    tasks: &[String],
+    checkpoints: &[usize],
+    beam: usize,
+    depth: usize,
+) -> ScaleReport {
+    let library = learn_library(corpus, 2);
+    let orig_len = description_length(corpus);
+    let compressed_len = compressed_length(corpus, &library);
+    let solved = goals
+        .iter()
+        .filter(|(s, g)| plan(s, *g, beam, depth).is_some())
+        .count();
+    ScaleReport {
+        corpus_size: corpus.len(),
+        orig_len,
+        compressed_len,
+        library_size: library.len(),
+        goals: goals.len(),
+        solved,
+        reuse: reuse_curve(owned, tasks, checkpoints),
+    }
 }
