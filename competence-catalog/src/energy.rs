@@ -19,12 +19,23 @@ impl EnergyMeter {
     /// Open the platform meter, or `Err` if none can measure here.
     pub fn open() -> Result<Self, MeterError> {
         #[cfg(target_os = "macos")]
-        let meter: Box<dyn Meter> = Box::new(rce_energy::ioreport::IoReportPackageMeter::open()?);
+        {
+            let meter: Box<dyn Meter> =
+                Box::new(rce_energy::ioreport::IoReportPackageMeter::open()?);
+            Ok(EnergyMeter { meter })
+        }
         #[cfg(target_os = "linux")]
-        let meter: Box<dyn Meter> = Box::new(rce_energy::meter::RaplMeter::open()?);
+        {
+            let meter: Box<dyn Meter> = Box::new(rce_energy::meter::RaplMeter::open()?);
+            Ok(EnergyMeter { meter })
+        }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        return Err(MeterError::Unsupported("energy", "no meter on this platform".into()));
-        Ok(EnergyMeter { meter })
+        {
+            Err(MeterError::Unsupported(
+                "energy",
+                "no meter on this platform".into(),
+            ))
+        }
     }
 
     /// The meter source tag (names the counter in the receipt's provenance).
