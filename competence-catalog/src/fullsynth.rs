@@ -67,3 +67,55 @@ pub fn scale_report(
         reuse: reuse_curve(owned, tasks, checkpoints),
     }
 }
+
+/// Production-scale RCE-JEPA synthesis & collapse-prevention measurement over multi-regime
+/// whole-program `Stmt` tasks (`Let`, `If`, `While`, `Return`) verified by `replay_admit` + EARS.
+#[derive(Debug, Clone)]
+pub struct JepaSynthesisScaleReport {
+    pub train_pairs: usize,
+    pub eval_pairs: usize,
+    pub min_latent_std: f64,
+    pub effective_rank: f64,
+    pub regime_accuracy: f64,
+    pub recall_at_3: f64,
+    pub goals_attempted: usize,
+    pub goals_verified_admitted: usize,
+    pub escaped_false_admissions: usize,
+}
+
+pub fn jepa_scale_report(train_n: usize, eval_n: usize) -> JepaSynthesisScaleReport {
+    let corpus = crate::form_jepa::verified_program_corpus(train_n + eval_n);
+    let (train_slice, eval_slice) = corpus.split_at(train_n);
+    let mut model = crate::form_jepa::HierFormJepa::new_seeded(0x51F7_2026_CAFE_BEEFu64);
+    let _ = model.train_minibatch(train_slice, 45, 32, 0.08);
+    for (spec, code, reg) in train_slice.iter().take(128) {
+        let _ = model.observe_verified(spec, code, *reg);
+    }
+    let diag = model.evaluate_diagnostics(eval_slice);
+    let mut solved = 0usize;
+    let mut escaped = 0usize;
+    for (spec, _, _) in eval_slice {
+        if let Ok(Some(prop)) = model.propose_and_verify(spec) {
+            if crate::form_jepa::verify_program_against_spec(
+                &prop.code,
+                &spec.effective_probes(),
+                &spec.ears,
+            ) {
+                solved += 1;
+            } else {
+                escaped += 1;
+            }
+        }
+    }
+    JepaSynthesisScaleReport {
+        train_pairs: train_n,
+        eval_pairs: eval_n,
+        min_latent_std: diag.min_std,
+        effective_rank: diag.effective_rank,
+        regime_accuracy: diag.regime_accuracy,
+        recall_at_3: diag.recall_at_3,
+        goals_attempted: eval_n,
+        goals_verified_admitted: solved,
+        escaped_false_admissions: escaped,
+    }
+}

@@ -39,6 +39,7 @@ pub mod fabric;
 pub mod fleet;
 pub mod foreman;
 pub mod form;
+pub mod form_jepa;
 pub mod fullsynth;
 pub mod hd;
 pub mod hil;
