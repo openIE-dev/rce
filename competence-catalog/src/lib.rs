@@ -62,6 +62,7 @@ pub mod git_bridge;
 pub mod holdout;
 pub mod rosetta;
 pub mod matter;
+pub mod mercury;
 pub mod opt;
 pub mod riscv;
 pub mod lowering_trace;
