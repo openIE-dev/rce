@@ -162,3 +162,41 @@ fn kernel_opt_meaning_on_silicon() {
     }
     assert!(ran > 0, "expected clang on the dev host");
 }
+
+#[test]
+fn riscv_known_vectors() {
+    use competence_catalog::riscv::assemble_riscv;
+    // addi a0, x0, 5 = 0x00500513 ; add a0,a0,a1 = 0x00B50533 ; ret = jalr x0,0(ra) = 0x00008067.
+    assert_eq!(assemble_riscv("li a0, 5").unwrap(), vec![0x13u8, 0x05, 0x50, 0x00]);
+    assert_eq!(assemble_riscv("add a0, a0, a1").unwrap(), vec![0x33u8, 0x05, 0xB5, 0x00]);
+    assert_eq!(assemble_riscv("ret").unwrap(), vec![0x67u8, 0x80, 0x00, 0x00]);
+}
+
+#[test]
+fn riscv_model_core_matches_replay_gate() {
+    // No RISC-V toolchain on this host: execute our emitted bytes on the built-in RV64IM model
+    // core and compare to the declared results (model, not silicon).
+    use competence_catalog::riscv::{assemble_riscv, run};
+    let t = Target { arch: Arch::RiscV, has_fma: false };
+    for (src, want) in PROGRAMS {
+        let asm = compile_program(src, &t).unwrap();
+        let code = assemble_riscv(&asm).unwrap();
+        let got = run(&code, [2, 3, 4]).unwrap();
+        assert_eq!(got as i128, *want, "riscv model: {src}");
+    }
+}
+
+#[test]
+fn kernel_cse_tier_shrinks_repeated_subexpressions() {
+    let src = "let x = a*b; let y = a*b; return x+y;";
+    let stmt = lift_program(src).unwrap();
+    let base = compile_stmt(&stmt, &arm()).unwrap();
+    let opt = compile_stmt_opt(&stmt, &arm()).unwrap();
+    let n = |s: &str| s.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(n(&opt) < n(&base), "cse should shrink: {src}");
+    let mut env = probe_env();
+    let want = eval_program(&stmt, &mut env, &mut FnTable::new()).unwrap().unwrap();
+    let folded = competence_catalog::opt::cse_stmt(&competence_catalog::opt::fold_stmt(&stmt));
+    let mut e2 = probe_env();
+    assert_eq!(eval_program(&folded, &mut e2, &mut FnTable::new()).unwrap(), Some(want));
+}

@@ -4,6 +4,8 @@
 //! the admission/verification authority. Deeper tiers (CSE, DAG scheduling, register allocation)
 //! are the next breadth.
 
+use std::collections::BTreeMap;
+
 use rce_spec_check::ast::Expr;
 
 use crate::lut_emit::Stmt;
@@ -84,6 +86,47 @@ pub fn fold_stmt(s: &Stmt) -> Stmt {
         Stmt::LetCall(n, f, a) => Stmt::LetCall(n.clone(), f.clone(), a.iter().map(fold_expr).collect()),
         Stmt::Await(b) => Stmt::Await(Box::new(fold_stmt(b))),
         Stmt::Seq(v) => Stmt::Seq(v.iter().map(fold_stmt).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Optimizing tier 2 — local common-subexpression elimination over straight-line let sequences.
+/// A let whose (folded) expression was already computed since the last side effect reuses the
+/// earlier binding. The seen-table is reset at any assign/call/control flow so a value is never
+/// reused across a possible mutation. Meaning-preserving; the replay gate remains the authority.
+pub fn cse_stmt(s: &Stmt) -> Stmt {
+    match s {
+        Stmt::Seq(v) => {
+            let mut seen: BTreeMap<String, String> = BTreeMap::new();
+            let mut out = Vec::new();
+            for st in v {
+                match st {
+                    Stmt::Let(n, e) => {
+                        let key = format!("{:?}", e);
+                        if let Some(prev) = seen.get(&key) {
+                            out.push(Stmt::Let(n.clone(), Expr::Name(prev.clone(), 0)));
+                        } else {
+                            seen.insert(key, n.clone());
+                            out.push(Stmt::Let(n.clone(), e.clone()));
+                        }
+                    }
+                    Stmt::Assign(..) | Stmt::Call(..) | Stmt::LetCall(..) | Stmt::If(..)
+                    | Stmt::While(..) | Stmt::For(..) | Stmt::Match(..) | Stmt::Await(..) => {
+                        seen.clear();
+                        out.push(cse_stmt(st));
+                    }
+                    other => out.push(cse_stmt(other)),
+                }
+            }
+            Stmt::Seq(out)
+        }
+        Stmt::If(c, t, e) => Stmt::If(c.clone(), Box::new(cse_stmt(t)), Box::new(cse_stmt(e))),
+        Stmt::While(c, b) => Stmt::While(c.clone(), Box::new(cse_stmt(b))),
+        Stmt::For(n, lo, hi, b) => Stmt::For(n.clone(), lo.clone(), hi.clone(), Box::new(cse_stmt(b))),
+        Stmt::LetFn(n, p, b) => Stmt::LetFn(n.clone(), p.clone(), Box::new(cse_stmt(b))),
+        Stmt::AsyncFn(n, p, b) => Stmt::AsyncFn(n.clone(), p.clone(), Box::new(cse_stmt(b))),
+        Stmt::Match(sc, arms) => Stmt::Match(sc.clone(), arms.iter().map(|(p, b)| (p.clone(), Box::new(cse_stmt(b)))).collect()),
+        Stmt::Await(b) => Stmt::Await(Box::new(cse_stmt(b))),
         other => other.clone(),
     }
 }

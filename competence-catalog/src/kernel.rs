@@ -143,6 +143,7 @@ fn arg_reg(arch: Arch, k: usize) -> &'static str {
         // args beyond 6 are stack-passed by lower_call / the fn prologue.
         Arch::Arm64 => ["w0", "w1", "w2", "w3", "w4", "w5"][k],
         Arch::X86 => ["edi", "esi", "edx", "ecx", "r8d", "r9d"][k],
+        Arch::RiscV => ["a0", "a1", "a2", "a3", "a4", "a5"][k],
     }
 }
 
@@ -150,6 +151,7 @@ fn result_reg(arch: Arch) -> &'static str {
     match arch {
         Arch::Arm64 => "w0",
         Arch::X86 => "eax",
+        Arch::RiscV => "a0",
     }
 }
 
@@ -158,6 +160,7 @@ fn shuttle_reg(arch: Arch) -> &'static str {
     match arch {
         Arch::Arm64 => "w6",
         Arch::X86 => "r10d",
+        Arch::RiscV => "a6",
     }
 }
 
@@ -168,6 +171,7 @@ fn emit_store(cg: &mut Cg, regname: &str, off: i32) {
             if off < 0 { cg.emit(&format!("mov [rsp-{}], {}", -off, regname)); }
             else { cg.emit(&format!("mov [rsp+{}], {}", off, regname)); }
         }
+        Arch::RiscV => cg.emit(&format!("sw {}, {}(sp)", regname, off)),
     }
 }
 
@@ -178,6 +182,7 @@ fn emit_load(cg: &mut Cg, regname: &str, off: i32) {
             if off < 0 { cg.emit(&format!("mov {}, [rsp-{}]", regname, -off)); }
             else { cg.emit(&format!("mov {}, [rsp+{}]", regname, off)); }
         }
+        Arch::RiscV => cg.emit(&format!("lw {}, {}(sp)", regname, off)),
     }
 }
 
@@ -185,27 +190,41 @@ fn emit_frame(cg: &mut Cg, frame: u16, setup: bool) {
     match cg.arch {
         Arch::Arm64 => cg.emit(&format!("{} sp, sp, #{}", if setup { "sub" } else { "add" }, frame)),
         Arch::X86 => cg.emit(&format!("{} rsp, {}", if setup { "sub" } else { "add" }, frame)),
+        Arch::RiscV => cg.emit(&format!("addi sp, sp, {}{}", if setup { "-" } else { "" }, frame)),
     }
 }
 
 /// ARM64: BL clobbers x30, so any function that may call must save/restore the link register
 /// in its frame (last slot). x86 CALL pushes the return address on the stack — nothing to save.
 fn emit_lr_save(cg: &mut Cg, frame: u16) {
-    if cg.arch == Arch::Arm64 {
-        cg.emit(&format!("stur x30, [sp, #{}]", frame - 8));
+    match cg.arch {
+        Arch::Arm64 => cg.emit(&format!("stur x30, [sp, #{}]", frame - 8)),
+        Arch::RiscV => cg.emit(&format!("sd ra, {}(sp)", frame - 8)),
+        Arch::X86 => {}
     }
 }
 
 fn emit_lr_restore(cg: &mut Cg, frame: u16) {
-    if cg.arch == Arch::Arm64 {
-        cg.emit(&format!("ldur x30, [sp, #{}]", frame - 8));
+    match cg.arch {
+        Arch::Arm64 => cg.emit(&format!("ldur x30, [sp, #{}]", frame - 8)),
+        Arch::RiscV => cg.emit(&format!("ld ra, {}(sp)", frame - 8)),
+        Arch::X86 => {}
     }
 }
 
+/// Branch on the last test. ARM64/x86 use flags; RISC-V tests the register recorded by gen_test.
 fn emit_branch(cg: &mut Cg, cond_eq: bool, lbl: &str) {
     match cg.arch {
         Arch::Arm64 => cg.emit(&format!("{} {}", if cond_eq { "b.eq" } else { "b" }, lbl)),
         Arch::X86 => cg.emit(&format!("{} {}", if cond_eq { "je" } else { "jmp" }, lbl)),
+        Arch::RiscV => {
+            if cond_eq {
+                let r = crate::compiler::reg(cg.arch, cg.last_test);
+                cg.emit(&format!("beqz {}, {}", r, lbl));
+            } else {
+                cg.emit(&format!("j {}", lbl));
+            }
+        }
     }
 }
 
@@ -363,13 +382,14 @@ fn lower_call(
     match cg.arch {
         Arch::Arm64 => cg.emit(&format!("bl {}", fd.label)),
         Arch::X86 => cg.emit(&format!("call {}", fd.label)),
+        Arch::RiscV => cg.emit(&format!("jal ra, {}", fd.label)),
     }
     if out > 0 { emit_frame(cg, out, false); }
     Ok(())
 }
 
 fn new_cg(arch: Arch, has_fma: bool, slots: BTreeMap<String, u32>, lbl: u32) -> Cg {
-    Cg { out: String::new(), tmp: 3, free: Vec::new(), max: 3, arch, has_fma, lbl, slots: Some(slots) }
+    Cg { out: String::new(), tmp: 3, free: Vec::new(), max: 3, arch, has_fma, lbl, last_test: 0, slots: Some(slots) }
 }
 
 /// Lower a whole program (Stmt) to target assembly with stack frames for main and each local fn.
@@ -411,6 +431,7 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
     match t.arch {
         Arch::Arm64 => cg.emit("mov w0, #0"),
         Arch::X86 => cg.emit("mov eax, 0"),
+        Arch::RiscV => cg.emit("li a0, 0"),
     }
     emit_lr_restore(&mut cg, frame);
     emit_frame(&mut cg, frame, false);
@@ -433,7 +454,7 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
         // Stack-passed params (k>=6) sit at the incoming sp; relocate them to their future slot
         // offsets (negative, pre-frame-move) before the frame is allocated. ARM64 has no return
         // address on the stack; x86 CALL pushes one (8 bytes).
-        let ra = if t.arch == Arch::Arm64 { 0 } else { 8 };
+        let ra = if t.arch == Arch::X86 { 8 } else { 0 };
         let nparams = fd.captures.len() + fd.params.len();
         for k in 6..nparams {
             let tmp = shuttle_reg(t.arch);
@@ -449,6 +470,7 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
         match t.arch {
             Arch::Arm64 => fcg.emit("mov w0, #0"),
             Arch::X86 => fcg.emit("mov eax, 0"),
+            Arch::RiscV => fcg.emit("li a0, 0"),
         }
         emit_lr_restore(&mut fcg, fframe);
         emit_frame(&mut fcg, fframe, false);
@@ -464,9 +486,9 @@ pub fn compile_program(src: &str, t: &Target) -> Result<String, String> {
     compile_stmt(&lift_program(src)?, t)
 }
 
-/// Optimizing tier 1: constant-fold / algebraic-identity pass over the Stmt, then lower.
+/// Optimizing tiers: constant-fold / identity (tier 1) then local CSE (tier 2), then lower.
 pub fn compile_stmt_opt(s: &Stmt, t: &Target) -> Result<String, String> {
-    compile_stmt(&crate::opt::fold_stmt(s), t)
+    compile_stmt(&crate::opt::cse_stmt(&crate::opt::fold_stmt(s)), t)
 }
 
 /// Optimizing-tier entry from source.

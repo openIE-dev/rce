@@ -19,6 +19,7 @@ use crate::lift::lift_expr;
 pub enum Arch {
     Arm64,
     X86,
+    RiscV,
 }
 
 /// A compilation target: architecture + capability (a lookup result).
@@ -34,6 +35,11 @@ pub(crate) fn reg(arch: Arch, i: u32) -> String {
             const R: [&str; 14] = ["eax", "ecx", "edx", "ebx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d"];
             R[i as usize % R.len()].to_string()
         }
+        // RV64: a0..a2 = result/params, then caller-saved temps t0..t6, a6/a7.
+        Arch::RiscV => {
+            const R: [&str; 12] = ["a0", "a1", "a2", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a6", "a7"];
+            R[i as usize % R.len()].to_string()
+        }
     }
 }
 
@@ -45,6 +51,8 @@ pub(crate) struct Cg {
     pub(crate) arch: Arch,
     pub(crate) has_fma: bool,
     pub(crate) lbl: u32,
+    /// Register holding the last gen_test value (RISC-V branches test it; flags arches ignore).
+    pub(crate) last_test: u32,
     /// When set, names resolve to stack slots (kernel lowering) instead of param registers.
     pub(crate) slots: Option<std::collections::BTreeMap<String, u32>>,
 }
@@ -101,7 +109,12 @@ impl Cg {
                 self.emit(&format!("mov {}, 0", tt));
                 self.emit(&format!("cmp {}, {}", dd, tt));
             }
+            Arch::RiscV => {
+                // flags-less: keep the tested value in a temp; branches test the register.
+                self.emit(&format!("mv {}, {}", tt, dd));
+            }
         }
+        self.last_test = t;
         Ok(t)
     }
 
@@ -118,17 +131,24 @@ impl Cg {
                 self.emit(&format!("set{cc} al"));
                 self.emit(&format!("movzx {}, al", dd));
             }
+            Arch::RiscV => match cond {
+                "eq" => self.emit(&format!("seqz {}, {}", dd, dd)),
+                "ne" => self.emit(&format!("snez {}, {}", dd, dd)),
+                _ => return Err(format!("no riscv cond for {cond}")),
+            },
         }
         Ok(())
     }
 
     pub(crate) fn gen(&mut self, e: &Expr, dst: u32) -> Result<(), String> {
         use Expr::*;
+        if self.arch == Arch::RiscV { return self.gen_riscv(e, dst); }
         let d = reg(self.arch, dst);
         match e {
             Int(n, _) => match self.arch {
                 Arch::Arm64 => self.emit(&format!("mov {}, #{}", d, n)),
                 Arch::X86 => self.emit(&format!("mov {}, {}", d, n)),
+                Arch::RiscV => unreachable!(),
             },
             Name(n, _) => {
                 if let Some(sl) = &self.slots {
@@ -136,6 +156,7 @@ impl Cg {
                     match self.arch {
                         Arch::Arm64 => self.emit(&format!("ldur {}, [sp, #{}]", d, slot * 8)),
                         Arch::X86 => self.emit(&format!("mov {}, [rsp+{}]", d, slot * 8)),
+                        Arch::RiscV => unreachable!(),
                     }
                 } else {
                     let src = self.param(n).ok_or_else(|| format!("unbound name {n}"))?;
@@ -150,11 +171,13 @@ impl Cg {
                 match self.arch {
                     Arch::Arm64 => self.emit(&format!("neg {}, {}", d, d)),
                     Arch::X86 => self.emit(&format!("neg {}", d)),
+                    Arch::RiscV => unreachable!(),
                 }
             }
             Bool(b, _) => match self.arch {
                 Arch::Arm64 => self.emit(&format!("mov {}, #{}", d, *b as u16)),
                 Arch::X86 => self.emit(&format!("mov {}, {}", d, *b as i32)),
+                Arch::RiscV => unreachable!(),
             },
             Not(a, _) => {
                 self.gen(a, dst)?;
@@ -172,6 +195,7 @@ impl Cg {
                 match self.arch {
                     Arch::Arm64 => self.emit(&format!("b.eq {}", lelse)),
                     Arch::X86 => self.emit(&format!("je {}", lelse)),
+                    Arch::RiscV => unreachable!(),
                 }
                 self.release(z);
                 self.release(cd);
@@ -179,6 +203,7 @@ impl Cg {
                 match self.arch {
                     Arch::Arm64 => self.emit(&format!("b {}", lend)),
                     Arch::X86 => self.emit(&format!("jmp {}", lend)),
+                    Arch::RiscV => unreachable!(),
                 }
                 self.label(&lelse);
                 self.gen(el, dst)?;
@@ -215,6 +240,7 @@ impl Cg {
                     match self.arch {
                         Arch::Arm64 => self.emit(&format!("subs wzr, {}, {}", d, s)),
                         Arch::X86 => self.emit(&format!("cmp {}, {}", d, s)),
+                        Arch::RiscV => unreachable!(),
                     }
                     self.gen_flag(dst, cond)?;
                     self.release(t);
@@ -226,6 +252,7 @@ impl Cg {
                     match self.arch {
                         Arch::Arm64 => self.emit(&format!("{} {}, {}, {}", if logical { "and" } else { "orr" }, d, d, s)),
                         Arch::X86 => self.emit(&format!("{} {}, {}", if logical { "and" } else { "or" }, d, s)),
+                        Arch::RiscV => unreachable!(),
                     }
                     self.release(t);
                     return Ok(());
@@ -264,6 +291,75 @@ impl Cg {
         }
         Ok(())
     }
+
+    /// RV64IM lowering (flags-less: comparisons materialize 0/1; branches test a register).
+    fn gen_riscv(&mut self, e: &Expr, dst: u32) -> Result<(), String> {
+        use Expr::*;
+        let d = reg(self.arch, dst);
+        match e {
+            Int(n, _) => self.emit(&format!("li {}, {}", d, n)),
+            Name(n, _) => {
+                if let Some(sl) = &self.slots {
+                    let slot = *sl.get(n).ok_or_else(|| format!("unbound name {n}"))?;
+                    self.emit(&format!("lw {}, {}(sp)", d, (slot * 8) as i32));
+                } else {
+                    let src = self.param(n).ok_or_else(|| format!("unbound name {n}"))?;
+                    if src != dst {
+                        let s = reg(self.arch, src);
+                        self.emit(&format!("mv {}, {}", d, s));
+                    }
+                }
+            }
+            Neg(a, _) => {
+                self.gen(a, dst)?;
+                self.emit(&format!("sub {}, x0, {}", d, d));
+            }
+            Bool(b, _) => self.emit(&format!("li {}, {}", d, *b as u16)),
+            Not(a, _) => {
+                self.gen(a, dst)?;
+                self.emit(&format!("seqz {}, {}", d, d));
+            }
+            If(c, th, el, _) => {
+                let cd = self.alloc();
+                self.gen(c, cd)?;
+                let cdd = reg(self.arch, cd);
+                let lelse = self.new_label();
+                let lend = self.new_label();
+                self.emit(&format!("beqz {}, {}", cdd, lelse));
+                self.release(cd);
+                self.gen(th, dst)?;
+                self.emit(&format!("j {}", lend));
+                self.label(&lelse);
+                self.gen(el, dst)?;
+                self.label(&lend);
+            }
+            Bin(op, l, r, _) => {
+                self.gen(l, dst)?;
+                let t = self.alloc();
+                self.gen(r, t)?;
+                let s = reg(self.arch, t);
+                match op.as_str() {
+                    "+" => self.emit(&format!("add {}, {}, {}", d, d, s)),
+                    "-" => self.emit(&format!("sub {}, {}, {}", d, d, s)),
+                    "*" => self.emit(&format!("mul {}, {}, {}", d, d, s)),
+                    "/" => self.emit(&format!("div {}, {}, {}", d, d, s)),
+                    "%" => self.emit(&format!("rem {}, {}, {}", d, d, s)),
+                    "==" => { self.emit(&format!("sub {}, {}, {}", d, d, s)); self.emit(&format!("seqz {}, {}", d, d)); }
+                    "!=" => { self.emit(&format!("sub {}, {}, {}", d, d, s)); self.emit(&format!("snez {}, {}", d, d)); }
+                    "<" => self.emit(&format!("slt {}, {}, {}", d, d, s)),
+                    ">" => self.emit(&format!("slt {}, {}, {}", d, s, d)),
+                    "<=" => { self.emit(&format!("slt {}, {}, {}", d, s, d)); self.emit(&format!("xori {}, {}, 1", d, d)); }
+                    ">=" => { self.emit(&format!("slt {}, {}, {}", d, d, s)); self.emit(&format!("xori {}, {}, 1", d, d)); }
+                    "&&" | "and" => self.emit(&format!("and {}, {}, {}", d, d, s)),
+                    "||" | "or" => self.emit(&format!("or {}, {}, {}", d, d, s)),
+                    _ => { self.release(t); return Err(format!("no primitive for {op}")); }
+                }
+                self.release(t);
+            }
+            _ => return Err("construct outside the compiler fragment".into()),
+        }
+        Ok(())
+    }
 }
 
 /// Compile a canonical Form directly to target assembly — no external compiler.
@@ -273,7 +369,7 @@ pub fn compile(e: &Expr, t: &Target) -> Result<String, String> {
 
 /// Compile returning (assembly, max register index used) — the allocator's pressure receipt.
 pub fn compile_stats(e: &Expr, t: &Target) -> Result<(String, u32), String> {
-    let mut cg = Cg { out: String::new(), tmp: 3, free: Vec::new(), max: 3, arch: t.arch, has_fma: t.has_fma, lbl: 0, slots: None };
+    let mut cg = Cg { out: String::new(), tmp: 3, free: Vec::new(), max: 3, arch: t.arch, has_fma: t.has_fma, lbl: 0, last_test: 0, slots: None };
     cg.gen(&normalize(e.clone()), 0)?;
     cg.emit("ret");
     Ok((cg.out, cg.max))
@@ -313,6 +409,7 @@ pub fn compile_receipt(src: &str, t: &Target) -> Result<CompileReceipt, String> 
     let machine_code_len = match t.arch {
         Arch::Arm64 => crate::assembler::assemble(&asm1).map(|b| b.len()).unwrap_or(0),
         Arch::X86 => crate::assembler::assemble_x86(&asm1).map(|b| b.len()).unwrap_or(0),
+        Arch::RiscV => crate::riscv::assemble_riscv(&asm1).map(|b| b.len()).unwrap_or(0),
     };
     let sha = |s: &str| -> String {
         use sha2::{Digest, Sha256};
