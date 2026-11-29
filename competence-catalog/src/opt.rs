@@ -5,6 +5,7 @@
 //! are the next breadth.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use rce_spec_check::ast::Expr;
 
@@ -129,4 +130,81 @@ pub fn cse_stmt(s: &Stmt) -> Stmt {
         Stmt::Await(b) => Stmt::Await(Box::new(cse_stmt(b))),
         other => other.clone(),
     }
+}
+
+/// Optimizing tier 4 — DAG-aware global register allocation (beyond trees). Hash-cons the
+/// expression into a DAG so shared subexpressions are one node; a list schedule (children before
+/// parents) plus last-use liveness gives the peak concurrent live values, and a linear-scan budget
+/// K spills exactly max(0, peak-K). On shared DAGs this is strictly below the tree Ershov bound.
+#[derive(Clone)]
+enum DNode { Leaf, Un(usize), Bin(usize, usize) }
+
+fn dag(e: &Expr) -> Vec<DNode> {
+    fn build(e: &Expr, nodes: &mut Vec<DNode>, memo: &mut HashMap<String, usize>) -> usize {
+        let k = crate::library::key(e);
+        if let Some(&i) = memo.get(&k) { return i; }
+        let node = match e {
+            Expr::Bin(_, l, r, _) => {
+                let a = build(l, nodes, memo);
+                let b = build(r, nodes, memo);
+                DNode::Bin(a, b)
+            }
+            Expr::Neg(a, _) => DNode::Un(build(a, nodes, memo)),
+            _ => DNode::Leaf,
+        };
+        let i = nodes.len();
+        nodes.push(node);
+        memo.insert(k, i);
+        i
+    }
+    let mut nodes = Vec::new();
+    let mut memo = HashMap::new();
+    build(e, &mut nodes, &mut memo);
+    nodes
+}
+
+fn children(n: &DNode) -> Vec<usize> {
+    match n {
+        DNode::Leaf => vec![],
+        DNode::Un(a) => vec![*a],
+        DNode::Bin(a, b) => if a == b { vec![*a] } else { vec![*a, *b] },
+    }
+}
+
+/// Peak concurrent live values under the list schedule (the global register demand).
+pub fn dag_peak(e: &Expr) -> usize {
+    let nodes = dag(e);
+    let n = nodes.len();
+    let mut last_use = vec![0usize; n];
+    for (i, node) in nodes.iter().enumerate() {
+        for c in children(node) { last_use[c] = last_use[c].max(i); }
+    }
+    let mut live = 0usize;
+    let mut peak = 0usize;
+    for (i, node) in nodes.iter().enumerate() {
+        live += 1;
+        peak = peak.max(live);
+        for c in children(node) {
+            if last_use[c] == i { live -= 1; }
+        }
+    }
+    peak
+}
+
+/// Tree (Sethi-Ullman / Ershov) pressure, for comparison against the DAG bound.
+pub fn tree_pressure(e: &Expr) -> usize {
+    match e {
+        Expr::Bin(op, l, r, _) if matches!(op.as_str(), "+" | "-" | "*") => {
+            let a = tree_pressure(l);
+            let b = tree_pressure(r);
+            if a == b { a + 1 } else { a.max(b) }
+        }
+        Expr::Neg(a, _) => tree_pressure(a),
+        _ => 1,
+    }
+}
+
+/// Linear-scan spills for a register budget K on the DAG schedule.
+pub fn linear_scan_spills(e: &Expr, k: usize) -> usize {
+    dag_peak(e).saturating_sub(k)
 }

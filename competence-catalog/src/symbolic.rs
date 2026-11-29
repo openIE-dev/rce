@@ -147,6 +147,114 @@ pub fn rationally_equivalent(a: &str, b: &str) -> Option<bool> {
     Some(na.mul(&db) == nb.mul(&da))
 }
 
+/// A transcendental term (exp/log homomorphism fragment).
+#[derive(Clone)]
+enum T {
+    Var(String),
+    Int(i128),
+    Add(Box<T>, Box<T>),
+    Sub(Box<T>, Box<T>),
+    Mul(Box<T>, Box<T>),
+    Neg(Box<T>),
+    Exp(Box<T>),
+    Log(Box<T>),
+}
+
+struct TP<'a> { s: &'a [u8], i: usize }
+impl<'a> TP<'a> {
+    fn ws(&mut self) { while self.i < self.s.len() && (self.s[self.i] as char).is_whitespace() { self.i += 1; } }
+    fn peek(&mut self) -> Option<char> { self.ws(); self.s.get(self.i).map(|b| *b as char) }
+    fn expr(&mut self) -> Option<T> {
+        let mut a = self.term()?;
+        loop {
+            match self.peek() {
+                Some('+') => { self.i += 1; a = T::Add(Box::new(a), Box::new(self.term()?)); }
+                Some('-') => { self.i += 1; a = T::Sub(Box::new(a), Box::new(self.term()?)); }
+                _ => return Some(a),
+            }
+        }
+    }
+    fn term(&mut self) -> Option<T> {
+        let mut a = self.factor()?;
+        loop {
+            match self.peek() {
+                Some('*') => { self.i += 1; a = T::Mul(Box::new(a), Box::new(self.factor()?)); }
+                _ => return Some(a),
+            }
+        }
+    }
+    fn factor(&mut self) -> Option<T> {
+        if self.peek() == Some('-') { self.i += 1; return Some(T::Neg(Box::new(self.factor()?))); }
+        self.atom()
+    }
+    fn atom(&mut self) -> Option<T> {
+        match self.peek()? {
+            '(' => { self.i += 1; let e = self.expr()?; if self.peek() != Some(')') { return None; } self.i += 1; Some(e) }
+            c if c.is_ascii_digit() => {
+                let st = self.i;
+                while self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) { self.i += 1; }
+                let n = String::from_utf8_lossy(&self.s[st..self.i]).parse().ok()?;
+                Some(T::Int(n))
+            }
+            c if c.is_alphabetic() => {
+                let st = self.i;
+                while self.peek().map(|c| c.is_alphanumeric()).unwrap_or(false) { self.i += 1; }
+                let name = String::from_utf8_lossy(&self.s[st..self.i]).into_owned();
+                if name == "exp" || name == "log" {
+                    if self.peek() != Some('(') { return None; }
+                    self.i += 1;
+                    let e = self.expr()?;
+                    if self.peek() != Some(')') { return None; }
+                    self.i += 1;
+                    Some(if name == "exp" { T::Exp(Box::new(e)) } else { T::Log(Box::new(e)) })
+                } else {
+                    Some(T::Var(name))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn tparse(src: &str) -> Option<T> {
+    let mut p = TP { s: src.as_bytes(), i: 0 };
+    let t = p.expr()?;
+    p.ws();
+    if p.i != p.s.len() { return None; }
+    Some(t)
+}
+
+/// Normalize to outer * exp(inner) with outer/inner polynomials, using the exp-homomorphism
+/// (exp(x+y)=exp x·exp y) and exp/log cancellation. Outside this fragment -> None.
+fn to_trans(t: &T) -> Option<(Poly, Poly)> {
+    match t {
+        T::Var(x) => Some((Poly::var(x), Poly::default())),
+        T::Int(n) => Some((Poly::constant(*n), Poly::default())),
+        T::Neg(a) => { let (o, e) = to_trans(a)?; Some((o.neg(), e)) }
+        T::Add(a, b) | T::Sub(a, b) => {
+            let (o1, e1) = to_trans(a)?;
+            let (o2, e2) = to_trans(b)?;
+            if e1 != e2 { return Option::None; }
+            Some((if matches!(t, T::Add(..)) { o1.add(&o2) } else { o1.add(&o2.neg()) }, e1))
+        }
+        T::Mul(a, b) => {
+            let (o1, e1) = to_trans(a)?;
+            let (o2, e2) = to_trans(b)?;
+            Some((o1.mul(&o2), e1.add(&e2)))
+        }
+        T::Exp(a) => { let (o, e) = to_trans(a)?; if e == Poly::default() { Some((Poly::constant(1), o)) } else { Option::None } }
+        T::Log(a) => { let (o, e) = to_trans(a)?; if o == Poly::constant(1) { Some((e, Poly::default())) } else { Option::None } }
+    }
+}
+
+/// Transcendental-fragment unbounded equivalence (exp/log homomorphism + cancellation): equal for
+/// all inputs where defined. Outside the fragment -> None (bounded fallback).
+pub fn transcendently_equivalent(a: &str, b: &str) -> Option<bool> {
+    let (o1, e1) = to_trans(&tparse(a)?)?;
+    let (o2, e2) = to_trans(&tparse(b)?)?;
+    Some(o1 == o2 && e1 == e2)
+}
+
 fn parse(src: &str) -> Result<Expr, String> {
     let toks = rce_spec_check::parse::lex(src).map_err(|e| e.to_string())?;
     let mut p = rce_spec_check::parse::Parser::new(toks);
@@ -168,5 +276,7 @@ pub fn symbolically_equivalent(a: &str, b: &str) -> Option<bool> {
         return Some(pa == pb);
     }
     // Beyond the polynomial fragment: decide the rational fragment (division) symbolically.
-    rationally_equivalent(a, b)
+    if let Some(v) = rationally_equivalent(a, b) { return Some(v); }
+    // Beyond rational: the exp/log homomorphism transcendental fragment.
+    transcendently_equivalent(a, b)
 }

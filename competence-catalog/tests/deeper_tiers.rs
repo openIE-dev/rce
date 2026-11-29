@@ -47,6 +47,28 @@ fn sethi_ullman_reduces_register_pressure() {
     assert!(strict > 0, "Sethi-Ullman should strictly reduce pressure on a right-heavy tree");
 }
 
+#[test]
+fn dag_global_regalloc_beats_tree_bound() {
+    use competence_catalog::opt::{dag_peak, linear_scan_spills, tree_pressure};
+    let e = lift_expr("((a+b)+(a+b))*((a+b)+(a+b))").unwrap();
+    let tp = tree_pressure(&e);
+    let dp = dag_peak(&e);
+    assert!(dp < tp, "DAG sharing must beat the tree bound: {dp} < {tp}");
+    assert_eq!(linear_scan_spills(&e, dp), 0, "budget = peak live -> no spills");
+    assert!(linear_scan_spills(&e, dp - 1) > 0, "tighter budget spills");
+}
+
+#[test]
+fn transcendental_fragment_unbounded_equivalence() {
+    // exp-homomorphism + exp/log cancellation, decided for all inputs (where defined).
+    assert_eq!(symbolically_equivalent("exp(a+b)", "exp(a)*exp(b)"), Some(true));
+    assert_eq!(symbolically_equivalent("exp(a)*exp(b)", "exp(a+b)"), Some(true));
+    assert_eq!(symbolically_equivalent("log(exp(a))", "a"), Some(true));
+    assert_eq!(symbolically_equivalent("exp(a)*exp(b)", "exp(a*b)"), Some(false));
+    // Outside the fragment -> None (bounded fallback).
+    assert_eq!(symbolically_equivalent("sin(a)", "sin(a)"), None);
+}
+
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn sethi_ullman_meaning_on_silicon() {
