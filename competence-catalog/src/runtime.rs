@@ -179,19 +179,30 @@ impl RuntimeBridge {
             }
         }
 
-        let ret = apply_subst(&ret, &subst);
+        let ret = resolve_unbound_generics(&apply_subst(&ret, &subst));
+        let mut extra_uses = std::collections::BTreeSet::new();
+        for raw in &argtypes {
+            let (b, _) = strip_ref(raw);
+            collect_type_modules(&b, module, &mut extra_uses);
+        }
+        collect_type_modules(&ret, module, &mut extra_uses);
+        let mut use_block = format!("use {module}\n");
+        for em in extra_uses {
+            use_block.push_str(&format!("use {em}\n"));
+        }
+
         let prefix = module.rsplit('.').next().unwrap_or(module);
         let call_expr = format!("{prefix}.{name}({})", call_args.join(", "));
         let event_sig = if event_bindings.is_empty() { "Calc".to_string() } else { format!("Calc({})", event_bindings.join(", ")) };
         let step_sig = if step_patterns.is_empty() { "Calc".to_string() } else { format!("Calc({})", step_patterns.join(", ")) };
         let event_lit = if event_lits.is_empty() { "Calc".to_string() } else { format!("Calc({})", event_lits.join(", ")) };
 
-        let (ret_ty, ret_init, body) = if mut_types.is_empty() {
-            // Pure path: the state holds the call's result.
+        let (ret_ty, ret_init, body) = if mut_types.is_empty() && ret == "()" {
+            ("bool".to_string(), "false".to_string(), format!("    {call_expr}\n    v = true\n"))
+        } else if mut_types.is_empty() {
             let (rt, ri) = state_init(&ret).ok_or_else(|| format!("return type {ret} not supported"))?;
             (rt, ri, format!("    v = {call_expr}\n"))
         } else if ret == "()" {
-            // Unit return: the result is the mutated argument, read back.
             let (rt, ri) = state_init(&mut_types[0]).ok_or_else(|| format!("mut type {} not supported", mut_types[0]))?;
             let mut b = String::new();
             for vd in &var_decls { b.push_str(&format!("    {vd}\n")); }
@@ -199,7 +210,6 @@ impl RuntimeBridge {
             b.push_str("    v = m0\n");
             (rt, ri, b)
         } else {
-            // Value return with &mut args: declare the vars, hold the result.
             let (rt, ri) = state_init(&ret).ok_or_else(|| format!("return type {ret} not supported"))?;
             let mut b = String::new();
             for vd in &var_decls { b.push_str(&format!("    {vd}\n")); }
@@ -208,7 +218,7 @@ impl RuntimeBridge {
         };
 
         let prog = format!(
-            "module call_{name}\n\nuse {module}\n\nstate Out\n    v: {ret_ty} = {ret_init}\n\n\
+            "module call_{name}\n\n{use_block}\nstate Out\n    v: {ret_ty} = {ret_init}\n\n\
              event {event_sig}\n\nstep Out on {step_sig}\n{body}"
         );
         self.run_caller(&format!("call_{name}"), &prog, &event_lit)
@@ -346,23 +356,54 @@ fn split_top_level(s: &str) -> Vec<String> {
     out.into_iter().filter(|x| !x.is_empty()).collect()
 }
 
-/// Strip a reference prefix: `&mut T` -> (T, "mut"), `&T` -> (T, "ref"), T -> (T, "val").
-fn strip_ref(ty: &str) -> (String, &'static str) {
-    if let Some(rest) = ty.strip_prefix("&mut") {
-        (rest.to_string(), "mut")
-    } else if let Some(rest) = ty.strip_prefix('&') {
-        (rest.to_string(), "ref")
-    } else {
-        (ty.to_string(), "val")
+/// Instantiate any remaining generic type variables (e.g. `()->Deque[T0]`) to `i64`.
+fn resolve_unbound_generics(t: &str) -> String {
+    if is_generic_var(t) {
+        return "i64".to_string();
     }
+    if let Some((ok, err)) = t.split_once('!') {
+        return format!("{}!{}", resolve_unbound_generics(ok.trim()), err.trim());
+    }
+    if let Some(inner) = t.strip_suffix('?') {
+        return format!("{}?", resolve_unbound_generics(inner));
+    }
+    let (name, inner) = split_param(t);
+    if !inner.is_empty() {
+        let parts: Vec<String> = split_top_level(&inner)
+            .iter()
+            .map(|p| resolve_unbound_generics(p))
+            .collect();
+        if t.starts_with('[') {
+            return format!("[{}]", parts.join(", "));
+        }
+        return format!("{}[{}]", name, parts.join(", "));
+    }
+    t.to_string()
+}
+
+/// Strip a reference prefix (`&mut T`, `&T`) and any recursion-bound suffix (`textbound64`).
+fn strip_ref(ty: &str) -> (String, &'static str) {
+    let (raw_base, rk) = if let Some(rest) = ty.strip_prefix("&mut") {
+        (rest.trim(), "mut")
+    } else if let Some(rest) = ty.strip_prefix('&') {
+        (rest.trim(), "ref")
+    } else {
+        (ty.trim(), "val")
+    };
+    let clean = match raw_base.find("bound") {
+        Some(i) if raw_base[i + 5..].chars().all(|c| c.is_ascii_digit()) => &raw_base[..i],
+        _ => raw_base,
+    };
+    (clean.to_string(), rk)
 }
 
 const INT_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize", "isize"];
 
 /// A marshalable stdlib struct: named fields, each a simple type or another
-/// marshalable struct. Extracted from the stdlib definitions (all-simple fields).
+/// marshalable struct.
 #[derive(Clone)]
 struct StructDef {
+    module: String,
     fields: Vec<(String, String)>,
 }
 
@@ -375,10 +416,11 @@ fn struct_registry() -> &'static HashMap<String, StructDef> {
         let mut m = HashMap::new();
         if let Some(obj) = v.as_object() {
             for (name, def) in obj {
+                let module = def["module"].as_str().unwrap_or("").to_string();
                 let fields: Vec<(String, String)> = def["fields"].as_object()
                     .map(|fs| fs.iter().map(|(k, t)| (k.clone(), t.as_str().unwrap_or("").to_string())).collect())
                     .unwrap_or_default();
-                let sd = StructDef { fields };
+                let sd = StructDef { module, fields };
                 m.insert(name.clone(), sd.clone());
                 if let Some(q) = def["qualified"].as_str() {
                     m.insert(q.to_string(), sd);
@@ -464,6 +506,7 @@ fn marshal_pparser(val: &Value) -> Option<String> {
 /// A recursive sum type (kind): constructors, each with named typed fields.
 #[derive(Clone)]
 struct KindDef {
+    module: String,
     ctors: HashMap<String, Vec<(String, String)>>,
 }
 
@@ -477,6 +520,7 @@ fn kind_registry() -> &'static HashMap<String, KindDef> {
         let mut m = HashMap::new();
         if let Some(obj) = v.as_object() {
             for (name, def) in obj {
+                let module = def["module"].as_str().unwrap_or("").to_string();
                 let mut ctors = HashMap::new();
                 if let Some(cs) = def["ctors"].as_object() {
                     for (ctor, fields) in cs {
@@ -486,7 +530,7 @@ fn kind_registry() -> &'static HashMap<String, KindDef> {
                         ctors.insert(ctor.clone(), fs);
                     }
                 }
-                let kd = KindDef { ctors };
+                let kd = KindDef { module, ctors };
                 m.insert(name.clone(), kd.clone());
                 if let Some(q) = def["qualified"].as_str() {
                     m.insert(q.to_string(), kd);
@@ -495,6 +539,56 @@ fn kind_registry() -> &'static HashMap<String, KindDef> {
         }
         m
     })
+}
+
+fn collect_type_modules_depth(
+    ty: &str,
+    primary_mod: &str,
+    uses: &mut std::collections::BTreeSet<String>,
+    depth: u32,
+) {
+    if depth > 4 {
+        return;
+    }
+    if let Some((ok, _err)) = ty.split_once('!') {
+        collect_type_modules_depth(ok.trim(), primary_mod, uses, depth + 1);
+        return;
+    }
+    if let Some(inner) = ty.strip_suffix('?') {
+        collect_type_modules_depth(inner, primary_mod, uses, depth + 1);
+        return;
+    }
+    let (pname, inner) = split_param(ty);
+    if !inner.is_empty() {
+        let pmod = match pname.as_str() {
+            "Plan" => "effect",
+            "Deque" | "OrdMap" | "HMap" => "col",
+            _ => "",
+        };
+        if !pmod.is_empty() && pmod != primary_mod {
+            uses.insert(pmod.to_string());
+        }
+        for p in split_top_level(&inner) {
+            collect_type_modules_depth(&p, primary_mod, uses, depth + 1);
+        }
+        return;
+    }
+    if let Some((_, sd)) = lookup_struct(ty) {
+        if !sd.module.is_empty() && sd.module != primary_mod {
+            uses.insert(sd.module.clone());
+        }
+        for (_, ft) in &sd.fields {
+            collect_type_modules_depth(ft, primary_mod, uses, depth + 1);
+        }
+    } else if let Some((_, kd)) = lookup_kind(ty) {
+        if !kd.module.is_empty() && kd.module != primary_mod {
+            uses.insert(kd.module.clone());
+        }
+    }
+}
+
+fn collect_type_modules(ty: &str, primary_mod: &str, uses: &mut std::collections::BTreeSet<String>) {
+    collect_type_modules_depth(ty, primary_mod, uses, 0);
 }
 
 /// Resolve a shape type to a registered kind, returning its local name.
@@ -603,14 +697,16 @@ fn marshal_lit(base: &str, val: &Value) -> Option<String> {
 
 /// The state field type and initializer for a return type, or None if unsupported.
 fn state_init(ret: &str) -> Option<(String, String)> {
-    if ret == "()" {
-        return None; // unit returns carry no value
+    state_init_at(ret, 0)
+}
+
+fn state_init_at(ret: &str, depth: u32) -> Option<(String, String)> {
+    if depth > 4 || ret == "()" {
+        return None;
     }
-    // Error union `Ok ! Err`: the state holds the union, defaulted to the ok
-    // value; the error type is brought into scope by `use <module>`.
     if let Some((ok, err)) = ret.split_once('!') {
-        let (ok_ty, ok_init) = state_init(ok)?;
-        return Some((format!("{ok_ty} ! {err}"), ok_init));
+        let (ok_ty, ok_init) = state_init_at(ok.trim(), depth + 1)?;
+        return Some((format!("{ok_ty} ! {}", err.trim()), ok_init));
     }
     if let Some(inner) = ret.strip_suffix('?') {
         let t = event_type_of(inner)?;
@@ -628,19 +724,36 @@ fn state_init(ret: &str) -> Option<(String, String)> {
     if ret == "text" {
         return Some(("text".into(), "\"\"".into()));
     }
+    if ret == "Op" {
+        return Some(("Op".into(), "Abs".into()));
+    }
+    if ret == "PParser" {
+        return Some(("PParser".into(), "PDigit".into()));
+    }
     if let Some(inner) = ret.strip_prefix("List[").and_then(|s| s.strip_suffix(']')) {
         let t = event_type_of(inner)?;
         return Some((format!("List[{t}]"), "[]".into()));
     }
+    if let Some((local, kd)) = lookup_kind(ret) {
+        if let Some((ctor, _)) = kd.ctors.iter().find(|(_, f)| f.is_empty()) {
+            return Some((local, ctor.clone()));
+        }
+        let (ctor, fields) = kd.ctors.iter().next()?;
+        let mut parts = Vec::new();
+        for (fname, ftype) in fields {
+            let (_, init) = state_init_at(ftype, depth + 1)?;
+            parts.push(format!("{fname}: {init}"));
+        }
+        return Some((local, format!("{ctor}({})", parts.join(", "))));
+    }
     if let Some((local, def)) = lookup_struct(ret) {
         let mut parts = Vec::new();
         for (fname, ftype) in &def.fields {
-            let (_, init) = state_init(ftype)?;
+            let (_, init) = state_init_at(ftype, depth + 1)?;
             parts.push(format!("{fname}: {init}"));
         }
         return Some((local.clone(), format!("{local}({})", parts.join(", "))));
     }
-    // Instantiated generic collections (the element types are already resolved).
     if ret.starts_with("Deque[") {
         return Some((ret.to_string(), "Deque(front: [], back: [])".into()));
     }
@@ -649,6 +762,9 @@ fn state_init(ret: &str) -> Option<(String, String)> {
     }
     if ret.starts_with("HMap[") {
         return Some((ret.to_string(), "HMap(keys: [], vals: [], slots: [])".into()));
+    }
+    if ret.starts_with("Plan[") {
+        return Some((ret.to_string(), "Plan(cmds: [])".into()));
     }
     None
 }
@@ -690,6 +806,18 @@ fn marshal_collection(base: &str, val: &Value) -> Option<(String, String)> {
         // An empty HMap; hm_insert rebuilds the `slots` hash table, so a chain of
         // inserts from empty is valid. (A populated HMap needs computed slots.)
         "HMap" => Some(("HMap[i64]".into(), "HMap(keys: [], vals: [], slots: [])".into())),
+        "Plan" => {
+            let cmds = if let Some(o) = val.as_object() {
+                o.get("cmds")?.clone()
+            } else if val.is_array() {
+                val.clone()
+            } else {
+                json!([])
+            };
+            let elem = infer_elem(&cmds).unwrap_or_else(|| "i64".into());
+            let cl = marshal_lit(&format!("List[{elem}]"), &cmds)?;
+            Some((format!("Plan[{elem}]"), format!("Plan(cmds: {cl})")))
+        }
         _ => None,
     }
 }
@@ -852,13 +980,19 @@ fn default_val_at(base: &str, depth: u32) -> Option<Value> {
         "OrdMap" => {
             return Some(json!({"keys": [2, 3], "vals": [2, 3]}));
         }
+        "HMap" => {
+            return Some(json!({}));
+        }
+        "Plan" => {
+            return Some(json!({"cmds": [2]}));
+        }
         _ => {}
     }
     if base == "Op" { return Some(json!("Abs")); }
     if base == "PParser" { return Some(json!("PDigit")); }
     if let Some((_, def)) = lookup_kind(base) {
         // Prefer a nullary constructor (terminates recursion); else recurse bounded.
-        if let Some((ctor, fields)) = def.ctors.iter().find(|(_, f)| f.is_empty()) {
+        if let Some((ctor, _fields)) = def.ctors.iter().find(|(_, f)| f.is_empty()) {
             return Some(json!(ctor.clone()));
         }
         if depth > 3 { return None; }

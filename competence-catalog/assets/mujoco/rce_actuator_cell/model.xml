@@ -1,0 +1,81 @@
+<mujoco model="rce_actuator_cell">
+  <compiler angle="radian" autolimits="true"/>
+
+  <default>
+    <default class="rce_actuator_cell">
+      <joint damping="1.20" armature="0.010" frictionloss="0.020"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4"
+              friction="0.60 0.010 0.002" solref="0.005 1"
+              solimp="0.95 0.99 0.001" rgba="0.20 0.75 0.35 0.50"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="rail_anodized_aluminum" rgba="0.22 0.25 0.30 1.0"
+              metallic="0.75" roughness="0.35"/>
+    <material name="carriage_cyan_polymer" rgba="0.04 0.71 0.83 1.0"
+              metallic="0.10" roughness="0.40"/>
+    <material name="bumper_amber_elastomer" rgba="0.96 0.62 0.04 1.0"
+              metallic="0.00" roughness="0.65"/>
+  </asset>
+
+  <worldbody>
+    <body name="rce_actuator_cell" childclass="rce_actuator_cell">
+      <geom name="rail_base_visual" class="visual" type="box"
+            pos="0 0 0.020" size="0.300 0.050 0.020"
+            material="rail_anodized_aluminum"/>
+      <geom name="rail_base_col" class="collision" type="box"
+            pos="0 0 0.020" size="0.300 0.050 0.020" mass="1.800"/>
+
+      <geom name="positive_stop_bumper_visual" class="visual" type="box"
+            pos="0.265 0 0.065" size="0.015 0.045 0.025"
+            material="bumper_amber_elastomer"/>
+      <geom name="positive_stop_bumper_col" class="collision" type="box"
+            pos="0.265 0 0.065" size="0.015 0.045 0.025" mass="0.250"
+            rgba="0.95 0.55 0.15 0.50"/>
+
+      <geom name="negative_stop_bumper_visual" class="visual" type="box"
+            pos="-0.265 0 0.065" size="0.015 0.045 0.025"
+            material="bumper_amber_elastomer"/>
+      <geom name="negative_stop_bumper_col" class="collision" type="box"
+            pos="-0.265 0 0.065" size="0.015 0.045 0.025" mass="0.250"
+            rgba="0.95 0.55 0.15 0.50"/>
+
+      <body name="actuator_carriage" pos="0 0 0.065">
+        <joint name="carriage_slide" type="slide" axis="1 0 0"
+               range="-0.230 0.230" solreflimit="0.005 1"/>
+        <geom name="carriage_housing_visual" class="visual" type="box"
+              pos="0 0 0" size="0.035 0.035 0.022"
+              material="carriage_cyan_polymer"/>
+        <geom name="carriage_housing_col" class="collision" type="box"
+              pos="0 0 0" size="0.035 0.035 0.022" mass="0.500"
+              rgba="0.25 0.55 0.90 0.45"/>
+        <site name="carriage_contact_pad_site" group="4" type="box"
+              pos="0.035 0 0" size="0.004 0.020 0.020"
+              rgba="0.15 0.80 0.85 0.35"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="rail_carriage_slide_exclude" body1="rce_actuator_cell"
+             body2="actuator_carriage"/>
+  </contact>
+
+  <actuator>
+    <motor name="carriage_drive_motor" joint="carriage_slide"
+           ctrlrange="-80.0 80.0" gear="1.0"/>
+  </actuator>
+
+  <sensor>
+    <jointpos name="carriage_pos_m" joint="carriage_slide"/>
+    <jointvel name="carriage_vel_ms" joint="carriage_slide"/>
+    <actuatorfrc name="carriage_drive_force_n" actuator="carriage_drive_motor"/>
+    <subtreecom name="cell_subtree_com" body="rce_actuator_cell"/>
+  </sensor>
+</mujoco>

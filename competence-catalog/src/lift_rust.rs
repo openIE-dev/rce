@@ -10,12 +10,15 @@ use crate::lut_emit::Stmt;
 #[derive(Clone, Debug, PartialEq)]
 enum T {
     Int(i128),
+    Str(String),
     Id(String),
     Op(String),
     LP,
     RP,
     LB,
     RB,
+    LBrack,
+    RBrack,
     Comma,
     Semi,
     Eq,
@@ -33,8 +36,24 @@ fn lex(s: &str) -> Result<Vec<T>, String> {
             ')' => { t.push(T::RP); i += 1; }
             '{' => { t.push(T::LB); i += 1; }
             '}' => { t.push(T::RB); i += 1; }
+            '[' => { t.push(T::LBrack); i += 1; }
+            ']' => { t.push(T::RBrack); i += 1; }
             ',' => { t.push(T::Comma); i += 1; }
             ';' => { t.push(T::Semi); i += 1; }
+            '"' => {
+                i += 1;
+                let mut s = String::new();
+                while i < ch.len() && ch[i] != '"' {
+                    if ch[i] == '\\' && i + 1 < ch.len() {
+                        i += 1;
+                        s.push(match ch[i] { 'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '"' => '"', o => o });
+                    } else { s.push(ch[i]); }
+                    i += 1;
+                }
+                if i >= ch.len() { return Err("unterminated string".into()); }
+                i += 1;
+                t.push(T::Str(s));
+            }
             '0'..='9' => {
                 let mut n = String::new();
                 while i < ch.len() && ch[i].is_ascii_digit() { n.push(ch[i]); i += 1; }
@@ -52,7 +71,16 @@ fn lex(s: &str) -> Result<Vec<T>, String> {
                 else if c == '<' || c == '>' { t.push(T::Op(c.to_string())); i += 1; }
                 else { return Err(format!("unexpected {c}")); }
             }
-            '+' | '-' | '*' | '/' | '%' => { t.push(T::Op(c.to_string())); i += 1; }
+            '+' | '*' | '/' | '%' | ':' => { t.push(T::Op(c.to_string())); i += 1; }
+            '-' => {
+                if i + 1 < ch.len() && ch[i + 1] == '>' {
+                    t.push(T::Op("->".into()));
+                    i += 2;
+                } else {
+                    t.push(T::Op("-".into()));
+                    i += 1;
+                }
+            }
             _ => return Err(format!("unexpected char {c}")),
         }
     }
@@ -60,7 +88,7 @@ fn lex(s: &str) -> Result<Vec<T>, String> {
 }
 
 const TYPES: &[&str] = &["int", "float", "double", "char", "void", "long", "short", "unsigned",
-    "signed", "const", "static", "auto", "register", "bool", "i32", "i64", "u32", "u64", "f32", "f64"];
+    "signed", "const", "static", "auto", "register", "bool", "i32", "i64", "i128", "u32", "u64", "usize", "isize", "f32", "f64"];
 
 fn prec(op: &str) -> u8 {
     match op {
@@ -88,6 +116,13 @@ impl P {
 
     fn expr(&mut self, min: u8) -> Result<Expr, String> {
         let mut lhs = self.primary()?;
+        // postfix indexing: a[i]
+        while matches!(self.peek(), Some(T::LBrack)) {
+            self.next();
+            let idx = self.expr(1)?;
+            self.expect(&T::RBrack)?;
+            lhs = Expr::Index(Box::new(lhs), vec![idx], 0);
+        }
         while let Some(T::Op(o)) = self.peek().cloned() {
             let p = prec(&o);
             if p < min || p == 0 { break; }
@@ -101,6 +136,15 @@ impl P {
     fn primary(&mut self) -> Result<Expr, String> {
         match self.next() {
             Some(T::Int(n)) => Ok(Expr::Int(n, 0)),
+            Some(T::Str(s)) => Ok(Expr::Str(s, 0)),
+            Some(T::LBrack) => {
+                let mut v = Vec::new();
+                if !matches!(self.peek(), Some(T::RBrack)) {
+                    loop { v.push(self.expr(1)?); if !self.eat(&T::Comma) { break; } }
+                }
+                self.expect(&T::RBrack)?;
+                Ok(Expr::List(v, 0))
+            }
             Some(T::Op(o)) if o == "-" => Ok(Expr::Neg(Box::new(self.expr(6)?), 0)),
             Some(T::Id(id)) => {
                 if id == "true" { return Ok(Expr::Bool(true, 0)); }
@@ -137,11 +181,20 @@ impl P {
     }
 
     fn stmt(&mut self) -> Result<Stmt, String> {
+        if matches!(self.peek(), Some(T::Id(w)) if w == "pub") {
+            self.next();
+        }
         let decl = self.skip_types();
         match self.peek().cloned() {
             Some(T::Id(w)) if w == "let" => {
                 self.next();
+                if matches!(self.peek(), Some(T::Id(m)) if m == "mut") {
+                    self.next();
+                }
                 let n = match self.next() { Some(T::Id(n)) => n, _ => return Err("let name".into()) };
+                if self.eat(&T::Op(":".into())) {
+                    let _ = self.skip_types();
+                }
                 self.expect(&T::Eq)?;
                 // let n = f(args);  ->  LetCall (keeps the call's value)
                 if let (Some(T::Id(f)), Some(T::LP)) = (self.peek().cloned(), self.t.get(self.i + 1).cloned()) {
@@ -185,10 +238,16 @@ impl P {
                 if !matches!(self.peek(), Some(T::RP)) {
                     loop {
                         match self.next() { Some(T::Id(p)) => params.push(p), _ => return Err("param".into()) }
+                        if self.eat(&T::Op(":".into())) {
+                            let _ = self.skip_types();
+                        }
                         if !self.eat(&T::Comma) { break; }
                     }
                 }
                 self.expect(&T::RP)?;
+                if self.eat(&T::Op("->".into())) {
+                    let _ = self.skip_types();
+                }
                 let b = self.block()?;
                 Ok(Stmt::LetFn(n, params, Box::new(b)))
             }
@@ -285,4 +344,49 @@ fn py_to_braces(src: &str) -> String {
 /// Lift a Python-subset program (def/if/while/else/return/assign) into the same Form IR.
 pub fn lift_python(src: &str) -> Result<Stmt, String> {
     lift_rust(&py_to_braces(src))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifts_string_literal() {
+        let s = lift_rust("let s = \"hi\";").unwrap();
+        assert!(matches!(s, Stmt::Let(n, Expr::Str(v, _)) if n == "s" && v == "hi"));
+    }
+
+    #[test]
+    fn lifts_list_literal() {
+        let s = lift_rust("let xs = [1,2,3];").unwrap();
+        match s { Stmt::Let(n, Expr::List(v, _)) => { assert_eq!(n, "xs"); assert_eq!(v.len(), 3); } _ => panic!("expected list") }
+    }
+
+    #[test]
+    fn lifts_index() {
+        let s = lift_rust("let a = xs[0];").unwrap();
+        assert!(matches!(s, Stmt::Let(n, Expr::Index(_, idx, _)) if n == "a" && idx.len() == 1));
+    }
+
+    #[test]
+    fn lifts_io_call_and_read() {
+        let p = lift_rust("print(s);").unwrap();
+        assert!(matches!(p, Stmt::Call(n, a) if n == "print" && a.len() == 1));
+        let r = lift_rust("let n = read();").unwrap();
+        assert!(matches!(r, Stmt::LetCall(n, f, a) if n == "n" && f == "read" && a.is_empty()));
+    }
+
+    #[test]
+    fn python_and_c_strings_lists_io() {
+        let py = lift_python("s = \"hi\"\nxs = [1,2]\nprint(s)\n").unwrap();
+        assert!(matches!(py, Stmt::Seq(_)));
+        let c = lift_c("int a = xs[0];").unwrap();
+        assert!(matches!(c, Stmt::Let(_, Expr::Index(..))));
+    }
+
+    #[test]
+    fn string_escape_roundtrip() {
+        let s = lift_rust("let s = \"a\\nb\";").unwrap();
+        assert!(matches!(s, Stmt::Let(_, Expr::Str(v, _)) if v == "a\nb"));
+    }
 }
