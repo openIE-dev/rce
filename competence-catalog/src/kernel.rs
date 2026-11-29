@@ -495,3 +495,25 @@ pub fn compile_stmt_opt(s: &Stmt, t: &Target) -> Result<String, String> {
 pub fn compile_program_opt(src: &str, t: &Target) -> Result<String, String> {
     compile_stmt_opt(&lift_program(src)?, t)
 }
+
+/// Register-allocation / scheduling receipt for a pure expression: params spilled to a frame
+/// (memory-backed names, no param-register aliasing), lowered either left-first (su=false) or
+/// Sethi-Ullman heavier-first (su=true). Returns (assembly, peak register pressure).
+pub fn compile_expr_stats(e: &Expr, t: &Target, su: bool) -> Result<(String, u32), String> {
+    let mut slots = BTreeMap::new();
+    slots.insert("a".to_string(), 0u32);
+    slots.insert("b".to_string(), 1);
+    slots.insert("c".to_string(), 2);
+    let frame = 32u16;
+    let mut cg = new_cg(t.arch, t.has_fma, slots, 0);
+    emit_frame(&mut cg, frame, true);
+    emit_lr_save(&mut cg, frame);
+    for k in 0..3 {
+        emit_store(&mut cg, arg_reg(t.arch, k), (k * 8) as i32);
+    }
+    if su { cg.gen_su(e, 0)?; } else { cg.gen(e, 0)?; }
+    emit_lr_restore(&mut cg, frame);
+    emit_frame(&mut cg, frame, false);
+    cg.emit("ret");
+    Ok((cg.out, cg.max))
+}

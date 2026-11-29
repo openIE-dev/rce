@@ -37,6 +37,9 @@ fn canonical_form_is_unique() {
 
 #[test]
 fn outside_fragment_falls_back() {
-    // Division is not polynomial: symbolic equivalence declines (None).
-    assert_eq!(symbolically_equivalent("a / b", "a / b"), None);
+    // The rational fragment (division) is now decided symbolically; comparison /
+    // transcendental constructs remain outside and decline to bounded testing (None).
+    assert_eq!(symbolically_equivalent("a / b", "a / b"), Some(true));
+    assert_eq!(symbolically_equivalent("(a+b)/c", "a/c+b/c"), Some(true));
+    assert_eq!(symbolically_equivalent("a < b", "a < b"), None);
 }

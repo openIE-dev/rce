@@ -115,6 +115,38 @@ pub fn to_poly(e: &Expr) -> Option<Poly> {
     }
 }
 
+/// Expand to a rational function (numerator, denominator) over the polynomial ring, or None if
+/// outside the rational fragment. Denominators are kept symbolic; the identity holds wherever
+/// both sides are defined (nonzero denominators).
+pub fn to_rational(e: &Expr) -> Option<(Poly, Poly)> {
+    use Expr::*;
+    match e {
+        Int(n, _) => Some((Poly::constant(*n), Poly::constant(1))),
+        Name(x, _) => Some((Poly::var(x), Poly::constant(1))),
+        Neg(a, _) => { let (n, d) = to_rational(a)?; Some((n.neg(), d)) }
+        Bin(op, a, b, _) => {
+            let (na, da) = to_rational(a)?;
+            let (nb, db) = to_rational(b)?;
+            match op.as_str() {
+                "+" => Some((na.mul(&db).add(&nb.mul(&da)), da.mul(&db))),
+                "-" => Some((na.mul(&db).add(&nb.mul(&da).neg()), da.mul(&db))),
+                "*" => Some((na.mul(&nb), da.mul(&db))),
+                "/" => Some((na.mul(&db), da.mul(&nb))),
+                _ => Option::None,
+            }
+        }
+        _ => Option::None,
+    }
+}
+
+/// Rational-fragment unbounded equivalence: na/da ≡ nb/db iff na*db == nb*da (cross-multiplication),
+/// for every integer assignment where both denominators are nonzero. Decidable, no testing.
+pub fn rationally_equivalent(a: &str, b: &str) -> Option<bool> {
+    let (na, da) = to_rational(&parse(a).ok()?)?;
+    let (nb, db) = to_rational(&parse(b).ok()?)?;
+    Some(na.mul(&db) == nb.mul(&da))
+}
+
 fn parse(src: &str) -> Result<Expr, String> {
     let toks = rce_spec_check::parse::lex(src).map_err(|e| e.to_string())?;
     let mut p = rce_spec_check::parse::Parser::new(toks);
@@ -132,7 +164,9 @@ pub fn canonical_poly(src: &str) -> Result<String, String> {
 /// are equal for ALL integer assignments iff their canonical polynomials match.
 /// Returns None if either is outside the fragment (fall back to bounded testing).
 pub fn symbolically_equivalent(a: &str, b: &str) -> Option<bool> {
-    let pa = to_poly(&parse(a).ok()?)?;
-    let pb = to_poly(&parse(b).ok()?)?;
-    Some(pa == pb)
+    if let (Some(pa), Some(pb)) = (to_poly(&parse(a).ok()?), to_poly(&parse(b).ok()?)) {
+        return Some(pa == pb);
+    }
+    // Beyond the polynomial fragment: decide the rational fragment (division) symbolically.
+    rationally_equivalent(a, b)
 }

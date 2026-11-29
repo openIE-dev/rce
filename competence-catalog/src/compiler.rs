@@ -43,6 +43,21 @@ pub(crate) fn reg(arch: Arch, i: u32) -> String {
     }
 }
 
+/// Ershov / Sethi-Ullman number: the minimum temporaries to evaluate a tree without spilling.
+/// Leaves need 1; a node whose children need equal n needs n+1, else max(child).
+fn ershov(e: &Expr) -> u32 {
+    use Expr::*;
+    match e {
+        Bin(op, l, r, _) if matches!(op.as_str(), "+" | "-" | "*") => {
+            let a = ershov(l);
+            let b = ershov(r);
+            if a == b { a + 1 } else { a.max(b) }
+        }
+        Neg(a, _) => ershov(a),
+        _ => 1,
+    }
+}
+
 pub(crate) struct Cg {
     pub(crate) out: String,
     pub(crate) tmp: u32,
@@ -360,6 +375,51 @@ impl Cg {
         }
         Ok(())
     }
+
+    /// Sethi-Ullman scheduled lowering (optimizing tier 3): evaluate the heavier subtree first
+    /// into dst so peak temporary pressure equals the Ershov number, not the left-first worst
+    /// case. Only +,-,* are reordered (commutative or handled); other ops delegate to gen.
+    pub(crate) fn gen_su(&mut self, e: &Expr, dst: u32) -> Result<(), String> {
+        use Expr::*;
+        if let Bin(op, l, r, _) = e {
+            if matches!(op.as_str(), "+" | "-" | "*") && self.arch != Arch::RiscV {
+                let d = reg(self.arch, dst);
+                if ershov(l) >= ershov(r) {
+                    self.gen_su(l, dst)?;
+                    let t = self.alloc();
+                    self.gen_su(r, t)?;
+                    let s = reg(self.arch, t);
+                    match (self.arch, op.as_str()) {
+                        (Arch::Arm64, "+") => self.emit(&format!("add {}, {}, {}", d, d, s)),
+                        (Arch::Arm64, "-") => self.emit(&format!("sub {}, {}, {}", d, d, s)),
+                        (Arch::Arm64, "*") => self.emit(&format!("mul {}, {}, {}", d, d, s)),
+                        (Arch::X86, "+") => self.emit(&format!("add {}, {}", d, s)),
+                        (Arch::X86, "-") => self.emit(&format!("sub {}, {}", d, s)),
+                        (Arch::X86, "*") => self.emit(&format!("imul {}, {}", d, s)),
+                        _ => unreachable!(),
+                    }
+                    self.release(t);
+                } else {
+                    self.gen_su(r, dst)?;
+                    let t = self.alloc();
+                    self.gen_su(l, t)?;
+                    let s = reg(self.arch, t);
+                    match (self.arch, op.as_str()) {
+                        (Arch::Arm64, "+") => self.emit(&format!("add {}, {}, {}", d, d, s)),
+                        (Arch::Arm64, "*") => self.emit(&format!("mul {}, {}, {}", d, d, s)),
+                        (Arch::Arm64, "-") => self.emit(&format!("sub {}, {}, {}", d, s, d)),
+                        (Arch::X86, "+") => self.emit(&format!("add {}, {}", d, s)),
+                        (Arch::X86, "*") => self.emit(&format!("imul {}, {}", d, s)),
+                        (Arch::X86, "-") => { self.emit(&format!("sub {}, {}", s, d)); self.emit(&format!("mov {}, {}", d, s)); }
+                        _ => unreachable!(),
+                    }
+                    self.release(t);
+                }
+                return Ok(());
+            }
+        }
+        self.gen(e, dst)
+    }
 }
 
 /// Compile a canonical Form directly to target assembly — no external compiler.
@@ -374,6 +434,7 @@ pub fn compile_stats(e: &Expr, t: &Target) -> Result<(String, u32), String> {
     cg.emit("ret");
     Ok((cg.out, cg.max))
 }
+
 
 /// Compile source (any surface in the fragment) to target assembly.
 pub fn compile_src(src: &str, t: &Target) -> Result<String, String> {
