@@ -1,6 +1,6 @@
 use competence_catalog::assembler::{assemble, encode, system_bytes, Ins};
 use competence_catalog::compiler::{Arch, Target};
-use competence_catalog::kernel::{compile_program, compile_stmt};
+use competence_catalog::kernel::{compile_program, compile_program_opt, compile_stmt, compile_stmt_opt};
 use competence_catalog::program::{eval_program, lift_program, Env, FnTable};
 
 fn arm() -> Target { Target { arch: Arch::Arm64, has_fma: true } }
@@ -24,6 +24,23 @@ const PROGRAMS: &[(&str, i128)] = &[
     ("fn add(x, y) { return x + y; } let r = add(a, b); return r * c;", 20),
     ("fn fib(n) { if n < 2 { return n; } let x = fib(n - 1); let y = fib(n - 2); return x + y; } return fib(a + 3);", 5),
     ("fn noop(x) { return x; } noop(a); return b;", 3),
+    // >3 args: 4/5/6 register args (AAPCS w0..w5 / System V rdi,rsi,rdx,rcx,r8,r9).
+    ("fn f4(p,q,r,s) { return p+q+r+s; } return f4(a,b,c,a);", 11),
+    ("fn f5(p,q,r,s,t) { return p+q+r+s+t; } return f5(a,b,c,a,b);", 14),
+    ("fn f6(p,q,r,s,t,u) { return p+q+r+s+t+u; } return f6(a,b,c,a,b,c);", 18),
+    // match: literal arms, wildcard, binding, expression scrutinee.
+    ("match a { 2 => return b; 3 => return c; _ => return 0; }", 3),
+    ("match c { 2 => return a; y => return y + b; }", 7),
+    ("match a + b { 5 => return c; _ => return 0; }", 4),
+    // >6 args: stack-passed per ABI (8 and 10 params), plus match over a stack-passed param.
+    ("fn f8(p,q,r,s,t,u,v,w) { return p+q+r+s+t+u+v+w; } return f8(a,b,c,a,b,c,a,b);", 23),
+    ("fn f10(p,q,r,s,t,u,v,w,x,y) { return p+q+r+s+t+u+v+w+x+y; } return f10(a,b,c,a,b,c,a,b,c,a);", 29),
+    ("fn g8(p,q,r,s,t,u,v,w) { match p { 2 => return q+r+s+t+u+v+w; _ => return 0; } } return g8(a,b,c,a,b,c,a,b);", 21),
+    // closures: lambda-lifted captures, threaded transitively through callers.
+    ("let k = 5; fn addk(x) { return x + k; } return addk(a);", 7),
+    ("let k = 5; fn addk(x) { return x + k; } fn twice(y) { let p = addk(y); let q = addk(y); return p + q; } return twice(a);", 14),
+    // async seed: async fn + await run to completion.
+    ("async fn work(x) { return x * c; } let r = await work(a); return r;", 8),
 ];
 
 fn probe_env() -> Env {
@@ -38,7 +55,7 @@ fn probe_env() -> Env {
 fn kernel_matches_replay_gate() {
     // The lowered program must agree with the deterministic interpreter on the probes.
     for (src, want) in PROGRAMS {
-        let stmt = lift_program(src).unwrap();
+        let stmt = lift_program(src).unwrap_or_else(|e| panic!("lift {src}: {e}"));
         let mut env = probe_env();
         let got = eval_program(&stmt, &mut env, &mut FnTable::new()).unwrap();
         assert_eq!(got, Some(*want), "interpreter: {src}");
@@ -99,6 +116,48 @@ fn kernel_meaning_preserved_on_silicon() {
         let out = std::process::Command::new(&bin).output().unwrap();
         let got: i128 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-999);
         assert_eq!(got, *want, "silicon: {src}");
+        ran += 1;
+    }
+    assert!(ran > 0, "expected clang on the dev host");
+}
+
+#[test]
+fn kernel_opt_tier_shrinks_and_preserves_meaning() {
+    let srcs = ["return (2+3)*a + 0*b + 1*4;", "let x = 2*3; return x + a*1 + 0;"];
+    for src in srcs {
+        let stmt = lift_program(src).unwrap();
+        let mut env = probe_env();
+        let want = eval_program(&stmt, &mut env, &mut FnTable::new()).unwrap().unwrap();
+        let base = compile_stmt(&stmt, &arm()).unwrap();
+        let opt = compile_stmt_opt(&stmt, &arm()).unwrap();
+        let n = |s: &str| s.lines().filter(|l| !l.trim().is_empty()).count();
+        assert!(n(&opt) < n(&base), "opt tier should shrink: {src}");
+        let folded = competence_catalog::opt::fold_stmt(&stmt);
+        let mut e2 = probe_env();
+        assert_eq!(eval_program(&folded, &mut e2, &mut FnTable::new()).unwrap(), Some(want), "fold meaning: {src}");
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn kernel_opt_meaning_on_silicon() {
+    let dir = std::env::temp_dir();
+    let srcs = [("return (2+3)*a + 0*b + 1*4;", 14), ("let x = 2*3; return x + a*1 + 0;", 8)];
+    let mut ran = 0;
+    for (i, (src, want)) in srcs.iter().enumerate() {
+        let asm = compile_program_opt(src, &arm()).unwrap();
+        let s = dir.join(format!("rce_opt_{i}.s"));
+        let c = dir.join(format!("rce_opt_{i}.c"));
+        let bin = dir.join(format!("rce_opt_{i}"));
+        std::fs::write(&s, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
+        std::fs::write(&c, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
+        let ok = std::process::Command::new("clang")
+            .args([s.to_str().unwrap(), c.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+            .output().map(|o| o.status.success()).unwrap_or(false);
+        if !ok { continue; }
+        let out = std::process::Command::new(&bin).output().unwrap();
+        let got: i128 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-999);
+        assert_eq!(got, *want, "opt silicon: {src}");
         ran += 1;
     }
     assert!(ran > 0, "expected clang on the dev host");

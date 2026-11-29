@@ -366,8 +366,9 @@ pub fn parse_line_x86(line: &str) -> Result<InsX86, String> {
         let t = s.trim().trim_start_matches('[').trim_end_matches(']');
         let rest = t.strip_prefix("rsp").ok_or_else(|| format!("only rsp-relative memrefs: {s}"))?;
         if rest.is_empty() { return Ok(0); }
-        rest.strip_prefix('+').ok_or_else(|| format!("bad memref {s}"))?
-            .parse::<i32>().map_err(|e| e.to_string())
+        if let Some(r) = rest.strip_prefix('+') { return r.parse::<i32>().map_err(|e| e.to_string()); }
+        if let Some(r) = rest.strip_prefix('-') { return Ok(-r.parse::<i32>().map_err(|e| e.to_string())?); }
+        Err(format!("bad memref {s}"))
     };
     match op {
         "sub" if args[0].trim() == "rsp" => Ok(InsX86::SubSp(args[1].parse::<u32>().map_err(|e| e.to_string())?)),

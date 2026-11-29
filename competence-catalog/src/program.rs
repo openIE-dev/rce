@@ -602,6 +602,14 @@ impl<'a> Cursor<'a> {
             "let" => {
                 let n = self.ident();
                 self.expect('=')?;
+                // let n = await f(args);  → Await(LetCall) (cooperative seed)
+                if self.peek_ident() == "await" {
+                    self.ident();
+                    let f = self.ident();
+                    let args = self.parse_call_args()?;
+                    self.expect(';')?;
+                    return Ok(Stmt::Await(Box::new(Stmt::LetCall(n, f, args))));
+                }
                 // let n = f(args);  → LetCall (calls bind their result; seed has no expr-calls)
                 let save = self.i;
                 let f = self.ident();
@@ -628,6 +636,22 @@ impl<'a> Cursor<'a> {
                 self.expect(')')?;
                 let body = Stmt::Seq(self.parse_block_body(true)?);
                 Ok(Stmt::LetFn(n, params, Box::new(body)))
+            }
+            "async" => {
+                let kw2 = self.ident();
+                if kw2 != "fn" { return Err("expected fn after async".into()); }
+                let n = self.ident();
+                self.expect('(')?;
+                let mut params = Vec::new();
+                if self.peek() != Some(')') {
+                    loop {
+                        params.push(self.ident());
+                        if self.peek() == Some(',') { self.i += 1; } else { break; }
+                    }
+                }
+                self.expect(')')?;
+                let body = Stmt::Seq(self.parse_block_body(true)?);
+                Ok(Stmt::AsyncFn(n, params, Box::new(body)))
             }
             "return" => {
                 // return f(args);  →  let __return = f(args); return __return;
@@ -682,6 +706,50 @@ impl<'a> Cursor<'a> {
                 let hi = self.expr_until('{')?;
                 let b = Stmt::Seq(self.parse_block_body(true)?);
                 Ok(Stmt::For(n, lo, hi, Box::new(b)))
+            }
+            "match" => {
+                let scrut = self.expr_until('{')?;
+                self.expect('{')?;
+                let mut arms = Vec::new();
+                loop {
+                    self.ws();
+                    match self.peek() {
+                        Some('}') => { self.i += 1; break; }
+                        None => return Err("unclosed match".into()),
+                        _ => {}
+                    }
+                    let pat = if self.peek() == Some('_') {
+                        self.i += 1;
+                        crate::lut_emit::Pattern::Wild
+                    } else if matches!(self.peek(), Some('-') | Some('0'..='9')) {
+                        let start = self.i;
+                        if self.peek() == Some('-') { self.i += 1; }
+                        while matches!(self.peek(), Some('0'..='9')) { self.i += 1; }
+                        let text = String::from_utf8_lossy(&self.s[start..self.i]).trim().to_string();
+                        crate::lut_emit::Pattern::Lit(text.parse::<i128>().map_err(|e| format!("bad match pattern {text:?}: {e}"))?)
+                    } else {
+                        crate::lut_emit::Pattern::Bind(self.ident())
+                    };
+                    self.ws();
+                    self.expect('=')?;
+                    self.expect('>')?;
+                    self.ws();
+                    let body = if self.peek() == Some('{') {
+                        Stmt::Seq(self.parse_block_body(true)?)
+                    } else {
+                        self.parse_stmt()?
+                    };
+                    arms.push((pat, Box::new(body)));
+                    self.ws();
+                    if matches!(self.peek(), Some(',') | Some(';')) { self.i += 1; }
+                }
+                Ok(Stmt::Match(scrut, arms))
+            }
+            "await" => {
+                let f = self.ident();
+                let args = self.parse_call_args()?;
+                self.expect(';')?;
+                Ok(Stmt::Await(Box::new(Stmt::Call(f, args))))
             }
             _ => {
                 // assign `name = expr;`, bare call `f(args);`, or unsupported
@@ -773,6 +841,7 @@ pub fn free_vars(s: &Stmt) -> Vec<String> {
             Stmt::LetCall(n, _, a) => { for x in a { expr_reads(x, reads); } if !bound.contains(n) { bound.push(n.clone()); } }
             Stmt::Seq(v) => { for s in v { walk(s, bound, reads); } }
             Stmt::Match(scr, arms) => { expr_reads(scr, reads); for (_, b) in arms { walk(b, bound, reads); } }
+            Stmt::Await(b) => walk(b, bound, reads),
             _ => {}
         }
     }

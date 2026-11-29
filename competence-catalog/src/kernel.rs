@@ -2,26 +2,31 @@
 //! functions and calls (recursion included). Params and lets are spilled to fixed slots (no
 //! register-aliasing class of bugs); call args go through frame scratch slots so parallel-move
 //! clobbering cannot happen; `for` desugars to let+while+assign. Internal calling convention:
-//! args in w0..w2 / edi,esi,edx (System V integer regs on x86-64), result in w0 / eax. The
-//! expression fragment (arithmetic, comparisons, logicals, conditional select, capability-derived
-//! FMA) is reused verbatim via the shared codegen. >3 args, closures, and >28-slot ARM64 frames
-//! are the next breadth.
+//! six register args (AAPCS w0..w5 / System V rdi,rsi,rdx,rcx,r8,r9), further args stack-passed
+//! per ABI; result in w0 / eax. Closures are lambda-lifted (free names become leading params,
+//! threaded through every caller); `match` lowers to compare/branch chains; async fn / await
+//! lower as the cooperative seed (run-to-completion). The expression fragment (arithmetic,
+//! comparisons, logicals, conditional select, capability-derived FMA) is reused verbatim via the
+//! shared codegen. Optimizing tiers beyond constant folding and more arches are the next breadth.
 
 use std::collections::BTreeMap;
 
 use rce_spec_check::ast::Expr;
 
 use crate::compiler::{Arch, Cg, Target};
-use crate::lut_emit::Stmt;
-use crate::program::lift_program;
+use crate::lut_emit::{Pattern, Stmt};
+use crate::program::{free_vars, lift_program};
 
 struct FnDef {
     label: String,
     params: Vec<String>,
+    /// Free names of the body (lambda-lifting): leading params supplied by every caller.
+    captures: Vec<String>,
     body: Stmt,
 }
 
-/// Collect stack slots for lets/fors (does not descend into fn bodies — they own their frames).
+/// Collect stack slots for lets/fors/match-binds (does not descend into fn bodies — they own
+/// their frames).
 fn collect(s: &Stmt, slots: &mut BTreeMap<String, u32>) {
     match s {
         Stmt::Let(n, _) | Stmt::LetCall(n, ..) | Stmt::For(n, ..) => {
@@ -31,9 +36,100 @@ fn collect(s: &Stmt, slots: &mut BTreeMap<String, u32>) {
             }
         }
         Stmt::If(_, t, e) => { collect(t, slots); collect(e, slots); }
-        Stmt::While(_, b) => collect(b, slots),
+        Stmt::While(_, b) | Stmt::Await(b) => collect(b, slots),
+        Stmt::Match(_, arms) => {
+            for (p, b) in arms {
+                if let Pattern::Bind(n) = p {
+                    if !slots.contains_key(n) {
+                        let next = slots.len() as u32;
+                        slots.insert(n.clone(), next);
+                    }
+                }
+                collect(b, slots);
+            }
+        }
         Stmt::Seq(v) => { for x in v { collect(x, slots); } }
         _ => {}
+    }
+}
+
+/// Largest total argument count (captures + explicit args) of any call lowered in this frame.
+fn max_arity(s: &Stmt, fns: &BTreeMap<String, FnDef>) -> usize {
+    match s {
+        Stmt::Call(f, a) | Stmt::LetCall(_, f, a) => {
+            fns.get(f).map(|fd| fd.captures.len()).unwrap_or(0) + a.len()
+        }
+        Stmt::If(_, t, e) => max_arity(t, fns).max(max_arity(e, fns)),
+        Stmt::While(_, b) | Stmt::For(_, _, _, b) => max_arity(b, fns),
+        Stmt::Match(_, arms) => arms.iter().map(|(_, b)| max_arity(b, fns)).max().unwrap_or(0),
+        Stmt::Await(b) => max_arity(b, fns),
+        Stmt::Seq(v) => v.iter().map(|x| max_arity(x, fns)).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Names of functions called directly in this statement (not descending into nested fn bodies).
+fn call_names(s: &Stmt, out: &mut Vec<String>) {
+    match s {
+        Stmt::Call(f, _) | Stmt::LetCall(_, f, _) => out.push(f.clone()),
+        Stmt::If(_, t, e) => { call_names(t, out); call_names(e, out); }
+        Stmt::While(_, b) | Stmt::For(_, _, _, b) | Stmt::Await(b) => call_names(b, out),
+        Stmt::Match(_, arms) => { for (_, b) in arms { call_names(b, out); } }
+        Stmt::Seq(v) => { for x in v { call_names(x, out); } }
+        _ => {}
+    }
+}
+
+/// Hoist every fn/async-fn definition (top-level or nested) into labeled frames.
+fn hoist_fns(s: &Stmt, fns: &mut BTreeMap<String, FnDef>) {
+    match s {
+        Stmt::LetFn(n, params, body) | Stmt::AsyncFn(n, params, body) => {
+            let captures: Vec<String> = free_vars(body)
+                .into_iter()
+                .filter(|r| !params.contains(r))
+                .collect();
+            fns.insert(n.clone(), FnDef {
+                label: format!("fn_{n}"),
+                params: params.clone(),
+                captures,
+                body: (**body).clone(),
+            });
+            hoist_fns(body, fns);
+        }
+        Stmt::If(_, t, e) => { hoist_fns(t, fns); hoist_fns(e, fns); }
+        Stmt::While(_, b) | Stmt::For(_, _, _, b) | Stmt::Await(b) => hoist_fns(b, fns),
+        Stmt::Match(_, arms) => { for (_, b) in arms { hoist_fns(b, fns); } }
+        Stmt::Seq(v) => { for x in v { hoist_fns(x, fns); } }
+        _ => {}
+    }
+}
+
+/// Lambda-lifting fixpoint: a fn must also receive the captures of every fn it calls, so the
+/// captured environment threads through the whole call chain (transitive closure).
+fn lift_captures(fns: &mut BTreeMap<String, FnDef>) {
+    loop {
+        let snapshot: BTreeMap<String, Vec<String>> =
+            fns.iter().map(|(k, v)| (k.clone(), v.captures.clone())).collect();
+        let mut updates = Vec::new();
+        for (name, fd) in fns.iter() {
+            let mut need: Vec<String> = free_vars(&fd.body)
+                .into_iter()
+                .filter(|r| !fd.params.contains(r))
+                .collect();
+            let mut called = Vec::new();
+            call_names(&fd.body, &mut called);
+            for g in called {
+                if g == *name { continue; }
+                if let Some(caps) = snapshot.get(&g) {
+                    for c in caps {
+                        if !need.contains(c) { need.push(c.clone()); }
+                    }
+                }
+            }
+            if need != fd.captures { updates.push((name.clone(), need)); }
+        }
+        if updates.is_empty() { break; }
+        for (n, c) in updates { fns.get_mut(&n).unwrap().captures = c; }
     }
 }
 
@@ -43,8 +139,10 @@ fn slot_of(slots: &BTreeMap<String, u32>, n: &str) -> Result<u32, String> {
 
 fn arg_reg(arch: Arch, k: usize) -> &'static str {
     match arch {
-        Arch::Arm64 => ["w0", "w1", "w2"][k],
-        Arch::X86 => ["edi", "esi", "edx"][k],
+        // ARM64 AAPCS: w0..w7; x86-64 System V: rdi,rsi,rdx,rcx,r8,r9. Six register args here;
+        // args beyond 6 are stack-passed by lower_call / the fn prologue.
+        Arch::Arm64 => ["w0", "w1", "w2", "w3", "w4", "w5"][k],
+        Arch::X86 => ["edi", "esi", "edx", "ecx", "r8d", "r9d"][k],
     }
 }
 
@@ -55,17 +153,31 @@ fn result_reg(arch: Arch) -> &'static str {
     }
 }
 
-fn emit_store(cg: &mut Cg, regname: &str, off: u32) {
-    match cg.arch {
-        Arch::Arm64 => cg.emit(&format!("stur {}, [sp, #{}]", regname, off)),
-        Arch::X86 => cg.emit(&format!("mov [rsp+{}], {}", off, regname)),
+/// A caller-saved temp outside the six arg regs, used to shuttle stack-passed args.
+fn shuttle_reg(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Arm64 => "w6",
+        Arch::X86 => "r10d",
     }
 }
 
-fn emit_load(cg: &mut Cg, regname: &str, off: u32) {
+fn emit_store(cg: &mut Cg, regname: &str, off: i32) {
+    match cg.arch {
+        Arch::Arm64 => cg.emit(&format!("stur {}, [sp, #{}]", regname, off)),
+        Arch::X86 => {
+            if off < 0 { cg.emit(&format!("mov [rsp-{}], {}", -off, regname)); }
+            else { cg.emit(&format!("mov [rsp+{}], {}", off, regname)); }
+        }
+    }
+}
+
+fn emit_load(cg: &mut Cg, regname: &str, off: i32) {
     match cg.arch {
         Arch::Arm64 => cg.emit(&format!("ldur {}, [sp, #{}]", regname, off)),
-        Arch::X86 => cg.emit(&format!("mov {}, [rsp+{}]", regname, off)),
+        Arch::X86 => {
+            if off < 0 { cg.emit(&format!("mov {}, [rsp-{}]", regname, -off)); }
+            else { cg.emit(&format!("mov {}, [rsp+{}]", regname, off)); }
+        }
     }
 }
 
@@ -108,7 +220,7 @@ fn lower(
         Stmt::Let(n, e) | Stmt::Assign(n, e) => {
             let slot = slot_of(slots, n)?;
             cg.gen(e, 0)?;
-            emit_store(cg, result_reg(cg.arch), slot * 8);
+            emit_store(cg, result_reg(cg.arch), (slot * 8) as i32);
         }
         Stmt::Return(e) => {
             cg.gen(e, 0)?;
@@ -156,22 +268,58 @@ fn lower(
             seq.push(inc);
             lower(&Stmt::While(cond, Box::new(Stmt::Seq(seq))), cg, slots, frame, fns)?;
         }
+        Stmt::Match(scrut, arms) => {
+            // First matching arm wins. The scrutinee is re-evaluated per arm (the expression
+            // fragment is side-effect-free); a bind stores it once into its slot.
+            let lend = cg.new_label();
+            for (pat, body) in arms {
+                match pat {
+                    Pattern::Lit(v) => {
+                        let lnext = cg.new_label();
+                        let cd = cg.alloc();
+                        let eq = Expr::Bin("==".into(), Box::new(scrut.clone()), Box::new(Expr::Int(*v, 0)), 0);
+                        cg.gen(&eq, cd)?;
+                        let z = cg.gen_test(cd)?;
+                        emit_branch(cg, true, &lnext);
+                        cg.release(z);
+                        cg.release(cd);
+                        lower(body, cg, slots, frame, fns)?;
+                        emit_branch(cg, false, &lend);
+                        cg.label(&lnext);
+                    }
+                    Pattern::Wild => {
+                        lower(body, cg, slots, frame, fns)?;
+                        emit_branch(cg, false, &lend);
+                    }
+                    Pattern::Bind(n) => {
+                        let slot = slot_of(slots, n)?;
+                        cg.gen(scrut, 0)?;
+                        emit_store(cg, result_reg(cg.arch), (slot * 8) as i32);
+                        lower(body, cg, slots, frame, fns)?;
+                        emit_branch(cg, false, &lend);
+                    }
+                }
+            }
+            cg.label(&lend);
+        }
         Stmt::Call(f, args) => { lower_call(f, args, cg, slots, fns)?; }
         Stmt::LetCall(n, f, args) => {
             lower_call(f, args, cg, slots, fns)?;
             let slot = slot_of(slots, n)?;
-            emit_store(cg, result_reg(cg.arch), slot * 8);
+            emit_store(cg, result_reg(cg.arch), (slot * 8) as i32);
         }
+        Stmt::Await(inner) => lower(inner, cg, slots, frame, fns)?,
         Stmt::Seq(v) => { for x in v { lower(x, cg, slots, frame, fns)?; } }
-        Stmt::LetFn(..) => {} // hoisted: emitted as separate labeled frames
+        Stmt::LetFn(..) | Stmt::AsyncFn(..) => {} // hoisted: emitted as separate labeled frames
         Stmt::Import(_) | Stmt::TypeDef(_) | Stmt::Attribute(_) | Stmt::GenericType(..) => {}
-        _ => return Err("construct outside the kernel seed (match/async next)".into()),
+        _ => return Err("construct outside the kernel seed (macro/generic next)".into()),
     }
     Ok(())
 }
 
-/// Call lowering: args evaluated left-to-right into frame scratch slots (memory, so no
-/// parallel-move clobbering), then loaded into the arg registers, then bl/call. Result in w0/eax.
+/// Call lowering: captures + args evaluated left-to-right into frame scratch slots (memory, so
+/// no parallel-move clobbering), the first six loaded into arg registers, the rest stack-passed
+/// per ABI (caller reserves an outgoing area, callee reads it at entry). Result in w0/eax.
 fn lower_call(
     f: &str,
     args: &[Expr],
@@ -180,23 +328,43 @@ fn lower_call(
     fns: &BTreeMap<String, FnDef>,
 ) -> Result<(), String> {
     let fd = fns.get(f).ok_or_else(|| format!("unknown function {f}"))?;
-    if args.len() > 3 { return Err("kernel seed: >3 args (stack-passing next)".into()); }
     if args.len() != fd.params.len() { return Err(format!("arity mismatch calling {f}")); }
+    let total = fd.captures.len() + args.len();
     let scratch = slots.len() as u32;
+    for (k, name) in fd.captures.iter().enumerate() {
+        let slot = slot_of(slots, name)?;
+        let r0 = crate::compiler::reg(cg.arch, 0);
+        emit_load(cg, &r0, (slot * 8) as i32);
+        emit_store(cg, &r0, ((scratch + k as u32) * 8) as i32);
+    }
     for (k, a) in args.iter().enumerate() {
         let tt = cg.alloc();
         cg.gen(a, tt)?;
         let name = crate::compiler::reg(cg.arch, tt);
-        emit_store(cg, &name, (scratch + k as u32) * 8);
+        emit_store(cg, &name, ((scratch + fd.captures.len() as u32 + k as u32) * 8) as i32);
         cg.release(tt);
     }
-    for k in 0..args.len() {
-        emit_load(cg, arg_reg(cg.arch, k), (scratch + k as u32) * 8);
+    for k in 0..total.min(6) {
+        emit_load(cg, arg_reg(cg.arch, k), ((scratch + k as u32) * 8) as i32);
+    }
+    let out = if total > 6 { (((total - 6) * 8 + 15) / 16 * 16) as u16 } else { 0 };
+    if out > 0 {
+        emit_frame(cg, out, true);
+        for k in 6..total {
+            let off = ((scratch + k as u32) * 8) as i32 + out as i32;
+            if cg.arch == Arch::Arm64 && off > 255 {
+                return Err("kernel seed: call scratch exceeds the STUR/LDUR imm9 range".into());
+            }
+            let tmp = shuttle_reg(cg.arch);
+            emit_load(cg, tmp, off);
+            emit_store(cg, tmp, ((k - 6) * 8) as i32);
+        }
     }
     match cg.arch {
         Arch::Arm64 => cg.emit(&format!("bl {}", fd.label)),
         Arch::X86 => cg.emit(&format!("call {}", fd.label)),
     }
+    if out > 0 { emit_frame(cg, out, false); }
     Ok(())
 }
 
@@ -209,32 +377,35 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
     let items = match s { Stmt::Seq(v) => v.clone(), other => vec![other.clone()] };
     let mut fns: BTreeMap<String, FnDef> = BTreeMap::new();
     let mut main = Vec::new();
-    for st in items {
-        if let Stmt::LetFn(n, params, body) = st {
-            fns.insert(n.clone(), FnDef { label: format!("fn_{n}"), params, body: *body });
-        } else {
-            main.push(st);
+    for st in &items {
+        hoist_fns(st, &mut fns);
+        match st {
+            Stmt::LetFn(..) | Stmt::AsyncFn(..) => {}
+            _ => main.push(st.clone()),
         }
     }
+    lift_captures(&mut fns);
 
     let mut slots = BTreeMap::new();
     slots.insert("a".to_string(), 0u32);
     slots.insert("b".to_string(), 1);
     slots.insert("c".to_string(), 2);
-    for st in &main { collect(st, &mut slots); }
-    // +3 scratch slots for call args, +1 for the ARM64 link register; STUR/LDUR imm9 caps at 255B.
-    if t.arch == Arch::Arm64 && (slots.len() + 4) * 8 > 255 {
+    let main_seq = Stmt::Seq(main);
+    collect(&main_seq, &mut slots);
+    // Scratch slots for the widest call (>=6), +1 for the ARM64 link register; STUR/LDUR imm9
+    // caps at 255B.
+    let reserve = max_arity(&main_seq, &fns).max(6);
+    if t.arch == Arch::Arm64 && (slots.len() + reserve + 1) * 8 > 255 {
         return Err("kernel seed: frame exceeds the STUR/LDUR imm9 range".into());
     }
-    let frame = (((slots.len() + 4) * 8 + 15) / 16 * 16) as u16;
+    let frame = (((slots.len() + reserve + 1) * 8 + 15) / 16 * 16) as u16;
 
     let mut cg = new_cg(t.arch, t.has_fma, slots.clone(), 0);
     emit_frame(&mut cg, frame, true);
     emit_lr_save(&mut cg, frame);
     for k in 0..3 {
-        emit_store(&mut cg, arg_reg(t.arch, k), k as u32 * 8);
+        emit_store(&mut cg, arg_reg(t.arch, k), (k * 8) as i32);
     }
-    let main_seq = Stmt::Seq(main);
     lower(&main_seq, &mut cg, &slots, frame, &fns)?;
     // Fall-through (no return on this path): result 0.
     match t.arch {
@@ -248,20 +419,31 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
 
     for fd in fns.values() {
         let mut fslots = BTreeMap::new();
-        for (i, p) in fd.params.iter().enumerate() {
-            fslots.insert(p.clone(), i as u32);
+        for (i, n) in fd.captures.iter().chain(fd.params.iter()).enumerate() {
+            fslots.insert(n.clone(), i as u32);
         }
         collect(&fd.body, &mut fslots);
-        if t.arch == Arch::Arm64 && (fslots.len() + 4) * 8 > 255 {
+        let freserve = max_arity(&fd.body, &fns).max(6);
+        if t.arch == Arch::Arm64 && (fslots.len() + freserve + 1) * 8 > 255 {
             return Err("kernel seed: fn frame exceeds the STUR/LDUR imm9 range".into());
         }
-        let fframe = (((fslots.len() + 4) * 8 + 15) / 16 * 16) as u16;
+        let fframe = (((fslots.len() + freserve + 1) * 8 + 15) / 16 * 16) as u16;
         let mut fcg = new_cg(t.arch, t.has_fma, fslots.clone(), next_lbl);
         fcg.label(&fd.label);
+        // Stack-passed params (k>=6) sit at the incoming sp; relocate them to their future slot
+        // offsets (negative, pre-frame-move) before the frame is allocated. ARM64 has no return
+        // address on the stack; x86 CALL pushes one (8 bytes).
+        let ra = if t.arch == Arch::Arm64 { 0 } else { 8 };
+        let nparams = fd.captures.len() + fd.params.len();
+        for k in 6..nparams {
+            let tmp = shuttle_reg(t.arch);
+            emit_load(&mut fcg, tmp, ((k - 6) * 8 + ra) as i32);
+            emit_store(&mut fcg, tmp, (k * 8) as i32 - fframe as i32);
+        }
         emit_frame(&mut fcg, fframe, true);
         emit_lr_save(&mut fcg, fframe);
-        for (k, _) in fd.params.iter().enumerate() {
-            emit_store(&mut fcg, arg_reg(t.arch, k), k as u32 * 8);
+        for k in 0..nparams.min(6) {
+            emit_store(&mut fcg, arg_reg(t.arch, k), (k * 8) as i32);
         }
         lower(&fd.body, &mut fcg, &fslots, fframe, &fns)?;
         match t.arch {
@@ -277,7 +459,17 @@ pub fn compile_stmt(s: &Stmt, t: &Target) -> Result<String, String> {
     Ok(cg.out)
 }
 
-/// Lower program source (let/assign/if/while/for/fn/calls/return) to target assembly.
+/// Lower program source (let/assign/if/while/for/fn/calls/return/match/await) to target assembly.
 pub fn compile_program(src: &str, t: &Target) -> Result<String, String> {
     compile_stmt(&lift_program(src)?, t)
+}
+
+/// Optimizing tier 1: constant-fold / algebraic-identity pass over the Stmt, then lower.
+pub fn compile_stmt_opt(s: &Stmt, t: &Target) -> Result<String, String> {
+    compile_stmt(&crate::opt::fold_stmt(s), t)
+}
+
+/// Optimizing-tier entry from source.
+pub fn compile_program_opt(src: &str, t: &Target) -> Result<String, String> {
+    compile_stmt_opt(&lift_program(src)?, t)
 }
