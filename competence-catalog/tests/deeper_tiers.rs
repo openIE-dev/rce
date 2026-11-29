@@ -75,6 +75,23 @@ fn graph_coloring_allocation_and_list_schedule() {
 }
 
 #[test]
+fn undecidable_general_case_handled_by_bounded_fallback() {
+    use competence_catalog::symbolic::{equivalent, fragment_of};
+    // Decidable fragments route to symbolic (all-inputs).
+    assert_eq!(fragment_of("a+b"), Some("polynomial"));
+    assert_eq!(fragment_of("a/b"), Some("rational"));
+    assert_eq!(fragment_of("exp(a+b)"), Some("explog"));
+    assert_eq!(fragment_of("sin(a)*sin(a)+cos(a)*cos(a)"), Some("trig"));
+    // General transcendental (nested exp(sin)) is outside every decidable fragment (Richardson).
+    assert_eq!(fragment_of("exp(sin(a))"), None);
+    // Handled by bounded sampling (finite, labelled), not claimed as all-inputs.
+    assert_eq!(equivalent("exp(sin(a))", "exp(sin(a))"), Some((true, "bounded")));
+    assert_eq!(equivalent("exp(sin(a))", "exp(cos(a))"), Some((false, "bounded")));
+    // Symbolic still wins where a decidable fragment applies.
+    assert_eq!(equivalent("sin(a)*sin(a)+cos(a)*cos(a)", "1"), Some((true, "symbolic")));
+}
+
+#[test]
 fn latency_scheduler_and_modulo_bound() {
     use competence_catalog::opt::{dag_size, latency_schedule, list_schedule, modulo_mii, schedule_makespan};
     let e = lift_expr("a*(b*(c*(a*(b*c))))").unwrap();

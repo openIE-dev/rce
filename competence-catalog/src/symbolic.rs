@@ -312,6 +312,88 @@ pub fn trig_equivalent(a: &str, b: &str) -> Option<bool> {
     Some(n1.mul(&d2) == n2.mul(&d1))
 }
 
+/// Which decidable fragment (if any) decides this expression for all inputs.
+pub fn fragment_of(src: &str) -> Option<&'static str> {
+    if to_poly(&parse(src).ok()?).is_some() {
+        return Some("polynomial");
+    }
+    if to_rational(&parse(src).ok()?).is_some() {
+        return Some("rational");
+    }
+    if let Some(t) = tparse(src) {
+        if to_trans(&t).is_some() {
+            return Some("explog");
+        }
+        if to_trig(&t).is_some() {
+            return Some("trig");
+        }
+    }
+    None
+}
+
+/// Numeric evaluation of a transcendental term (for bounded sampling outside the decidable
+/// fragments). None where undefined (log of non-positive, division by zero).
+fn eval_t(t: &T, env: &std::collections::HashMap<String, f64>) -> Option<f64> {
+    Some(match t {
+        T::Var(x) => *env.get(x)?,
+        T::Int(n) => *n as f64,
+        T::Neg(a) => -eval_t(a, env)?,
+        T::Add(a, b) => eval_t(a, env)? + eval_t(b, env)?,
+        T::Sub(a, b) => eval_t(a, env)? - eval_t(b, env)?,
+        T::Mul(a, b) => eval_t(a, env)? * eval_t(b, env)?,
+        T::Div(a, b) => {
+            let d = eval_t(b, env)?;
+            if d == 0.0 { return None; }
+            eval_t(a, env)? / d
+        }
+        T::Exp(a) => eval_t(a, env)?.exp(),
+        T::Log(a) => {
+            let v = eval_t(a, env)?;
+            if v <= 0.0 { return None; }
+            v.ln()
+        }
+        T::Sin(a) => eval_t(a, env)?.sin(),
+        T::Cos(a) => eval_t(a, env)?.cos(),
+    })
+}
+
+/// Bounded sampling equivalence for the (undecidable) general transcendental case: compare over a
+/// finite grid where both sides are defined. A finite check, NOT an all-inputs proof — labelled.
+pub fn bounded_equivalent(a: &str, b: &str) -> Option<bool> {
+    let ta = tparse(a)?;
+    let tb = tparse(b)?;
+    let grid = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0];
+    let mut checked = 0;
+    for x in grid {
+        for y in grid {
+            let mut env = std::collections::HashMap::new();
+            env.insert("a".to_string(), x);
+            env.insert("b".to_string(), y);
+            env.insert("c".to_string(), x + y);
+            if let (Some(u), Some(v)) = (eval_t(&ta, &env), eval_t(&tb, &env)) {
+                if (u - v).abs() > 1e-9 {
+                    return Some(false);
+                }
+                checked += 1;
+            }
+        }
+    }
+    if checked == 0 {
+        None
+    } else {
+        Some(true)
+    }
+}
+
+/// Total equivalence entry: symbolic (all-inputs) on a decidable fragment, else bounded sampling
+/// (finite, labelled) for the undecidable general case. Returns (equal, method).
+pub fn equivalent(a: &str, b: &str) -> Option<(bool, &'static str)> {
+    if let Some(v) = symbolically_equivalent(a, b) {
+        return Some((v, "symbolic"));
+    }
+    bounded_equivalent(a, b).map(|v| (v, "bounded"))
+}
+
 /// Transcendental-fragment unbounded equivalence (exp/log homomorphism + cancellation): equal for
 /// all inputs where defined. Outside the fragment -> None (bounded fallback).
 pub fn transcendently_equivalent(a: &str, b: &str) -> Option<bool> {
