@@ -155,9 +155,12 @@ enum T {
     Add(Box<T>, Box<T>),
     Sub(Box<T>, Box<T>),
     Mul(Box<T>, Box<T>),
+    Div(Box<T>, Box<T>),
     Neg(Box<T>),
     Exp(Box<T>),
     Log(Box<T>),
+    Sin(Box<T>),
+    Cos(Box<T>),
 }
 
 struct TP<'a> { s: &'a [u8], i: usize }
@@ -179,6 +182,7 @@ impl<'a> TP<'a> {
         loop {
             match self.peek() {
                 Some('*') => { self.i += 1; a = T::Mul(Box::new(a), Box::new(self.factor()?)); }
+                Some('/') => { self.i += 1; a = T::Div(Box::new(a), Box::new(self.factor()?)); }
                 _ => return Some(a),
             }
         }
@@ -200,13 +204,18 @@ impl<'a> TP<'a> {
                 let st = self.i;
                 while self.peek().map(|c| c.is_alphanumeric()).unwrap_or(false) { self.i += 1; }
                 let name = String::from_utf8_lossy(&self.s[st..self.i]).into_owned();
-                if name == "exp" || name == "log" {
+                if matches!(name.as_str(), "exp" | "log" | "sin" | "cos") {
                     if self.peek() != Some('(') { return None; }
                     self.i += 1;
                     let e = self.expr()?;
                     if self.peek() != Some(')') { return None; }
                     self.i += 1;
-                    Some(if name == "exp" { T::Exp(Box::new(e)) } else { T::Log(Box::new(e)) })
+                    Some(match name.as_str() {
+                        "exp" => T::Exp(Box::new(e)),
+                        "log" => T::Log(Box::new(e)),
+                        "sin" => T::Sin(Box::new(e)),
+                        _ => T::Cos(Box::new(e)),
+                    })
                 } else {
                     Some(T::Var(name))
                 }
@@ -244,7 +253,63 @@ fn to_trans(t: &T) -> Option<(Poly, Poly)> {
         }
         T::Exp(a) => { let (o, e) = to_trans(a)?; if e == Poly::default() { Some((Poly::constant(1), o)) } else { Option::None } }
         T::Log(a) => { let (o, e) = to_trans(a)?; if o == Poly::constant(1) { Some((e, Poly::default())) } else { Option::None } }
+        T::Sin(_) | T::Cos(_) | T::Div(..) => Option::None,
     }
+}
+
+/// Trig fragment via Weierstrass (tan half-angle) substitution: for angle var x, t = tan(x/2),
+/// sin x = 2t/(1+t^2), cos x = (1-t^2)/(1+t^2). Expressions rational in sin/cos of var angles become
+/// rational functions in the t-atoms, decided by cross-multiplication. Outside -> None.
+fn to_trig(t: &T) -> Option<(Poly, Poly)> {
+    fn tatom(x: &str) -> Poly { Poly::var(&format!("t#{x}")) }
+    fn angle(t: &T) -> Option<String> {
+        match t { T::Var(x) => Some(x.clone()), _ => Option::None }
+    }
+    match t {
+        T::Int(n) => Some((Poly::constant(*n), Poly::constant(1))),
+        T::Neg(a) => { let (n, d) = to_trig(a)?; Some((n.neg(), d)) }
+        T::Sin(a) => {
+            let x = angle(a)?;
+            let t = tatom(&x);
+            let one = Poly::constant(1);
+            Some((t.add(&t), one.add(&t.mul(&t))))
+        }
+        T::Cos(a) => {
+            let x = angle(a)?;
+            let t = tatom(&x);
+            let one = Poly::constant(1);
+            Some((one.add(&t.mul(&t).neg()), one.add(&t.mul(&t))))
+        }
+        T::Add(a, b) => {
+            let (n1, d1) = to_trig(a)?;
+            let (n2, d2) = to_trig(b)?;
+            Some((n1.mul(&d2).add(&n2.mul(&d1)), d1.mul(&d2)))
+        }
+        T::Sub(a, b) => {
+            let (n1, d1) = to_trig(a)?;
+            let (n2, d2) = to_trig(b)?;
+            Some((n1.mul(&d2).add(&n2.mul(&d1).neg()), d1.mul(&d2)))
+        }
+        T::Mul(a, b) => {
+            let (n1, d1) = to_trig(a)?;
+            let (n2, d2) = to_trig(b)?;
+            Some((n1.mul(&n2), d1.mul(&d2)))
+        }
+        T::Div(a, b) => {
+            let (n1, d1) = to_trig(a)?;
+            let (n2, d2) = to_trig(b)?;
+            Some((n1.mul(&d2), d1.mul(&n2)))
+        }
+        _ => Option::None,
+    }
+}
+
+/// Trig-fragment unbounded equivalence (tan half-angle -> rational): equal for all inputs where
+/// defined. Outside the fragment -> None (bounded fallback).
+pub fn trig_equivalent(a: &str, b: &str) -> Option<bool> {
+    let (n1, d1) = to_trig(&tparse(a)?)?;
+    let (n2, d2) = to_trig(&tparse(b)?)?;
+    Some(n1.mul(&d2) == n2.mul(&d1))
 }
 
 /// Transcendental-fragment unbounded equivalence (exp/log homomorphism + cancellation): equal for
@@ -278,5 +343,7 @@ pub fn symbolically_equivalent(a: &str, b: &str) -> Option<bool> {
     // Beyond the polynomial fragment: decide the rational fragment (division) symbolically.
     if let Some(v) = rationally_equivalent(a, b) { return Some(v); }
     // Beyond rational: the exp/log homomorphism transcendental fragment.
-    transcendently_equivalent(a, b)
+    if let Some(v) = transcendently_equivalent(a, b) { return Some(v); }
+    // Trig rational in sin/cos: tan half-angle -> rational fragment.
+    trig_equivalent(a, b)
 }

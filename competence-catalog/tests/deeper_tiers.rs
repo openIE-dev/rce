@@ -24,7 +24,7 @@ fn rational_fragment_unbounded_equivalence() {
     // Polynomial fragment still decided.
     assert_eq!(symbolically_equivalent("(a+b)*(a-b)", "a*a-b*b"), Some(true));
     // Outside the rational fragment -> None (bounded fallback).
-    assert_eq!(symbolically_equivalent("sin(a)", "sin(a)"), None);
+    assert_eq!(symbolically_equivalent("sin(a+b)", "sin(a+b)"), None);
 }
 
 const EXPRS: &[&str] = &[
@@ -59,6 +59,30 @@ fn dag_global_regalloc_beats_tree_bound() {
 }
 
 #[test]
+fn graph_coloring_allocation_and_list_schedule() {
+    use competence_catalog::opt::{chromatic, dag_peak, dag_size, graph_color_spills, list_schedule};
+    let e = lift_expr("((a+b)+(a+b))*((a+b)+(a+b))").unwrap();
+    // Interval live-range graphs are perfect: chromatic number = peak live.
+    assert_eq!(chromatic(&e), dag_peak(&e));
+    assert_eq!(graph_color_spills(&e, dag_peak(&e)), 0, "K = chromatic -> no spills");
+    assert!(graph_color_spills(&e, dag_peak(&e) - 1) > 0, "tighter budget spills");
+    // List schedule is a valid topological permutation of the DAG nodes.
+    let order = list_schedule(&e);
+    assert_eq!(order.len(), dag_size(&e));
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(sorted, (0..dag_size(&e)).collect::<Vec<_>>());
+}
+
+#[test]
+fn trig_tan_half_angle_fragment() {
+    // sin^2+cos^2 = 1 and the tan half-angle identity, decided for all inputs (where defined).
+    assert_eq!(symbolically_equivalent("sin(a)*sin(a)+cos(a)*cos(a)", "1"), Some(true));
+    assert_eq!(symbolically_equivalent("(1-cos(a))/sin(a)", "sin(a)/(1+cos(a))"), Some(true));
+    assert_eq!(symbolically_equivalent("sin(a)", "cos(a)"), Some(false));
+}
+
+#[test]
 fn transcendental_fragment_unbounded_equivalence() {
     // exp-homomorphism + exp/log cancellation, decided for all inputs (where defined).
     assert_eq!(symbolically_equivalent("exp(a+b)", "exp(a)*exp(b)"), Some(true));
@@ -66,7 +90,7 @@ fn transcendental_fragment_unbounded_equivalence() {
     assert_eq!(symbolically_equivalent("log(exp(a))", "a"), Some(true));
     assert_eq!(symbolically_equivalent("exp(a)*exp(b)", "exp(a*b)"), Some(false));
     // Outside the fragment -> None (bounded fallback).
-    assert_eq!(symbolically_equivalent("sin(a)", "sin(a)"), None);
+    assert_eq!(symbolically_equivalent("sin(a+b)", "sin(a+b)"), None);
 }
 
 #[cfg(target_arch = "aarch64")]

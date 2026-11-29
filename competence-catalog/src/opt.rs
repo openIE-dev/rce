@@ -208,3 +208,74 @@ pub fn tree_pressure(e: &Expr) -> usize {
 pub fn linear_scan_spills(e: &Expr, k: usize) -> usize {
     dag_peak(e).saturating_sub(k)
 }
+
+fn ranges(e: &Expr) -> (Vec<DNode>, Vec<usize>) {
+    let nodes = dag(e);
+    let n = nodes.len();
+    let mut last = vec![0usize; n];
+    for (i, node) in nodes.iter().enumerate() {
+        for c in children(node) { last[c] = last[c].max(i); }
+    }
+    (nodes, last)
+}
+
+/// Global graph-coloring allocation over the interference graph of DAG live ranges. Live ranges
+/// on a linear schedule form an interval graph (perfect), so greedy-by-start coloring is optimal:
+/// chromatic number = peak live. Returns spills for a K-color budget (nodes needing color >= K).
+pub fn graph_color_spills(e: &Expr, k: usize) -> usize {
+    let (nodes, last) = ranges(e);
+    let mut end: Vec<usize> = Vec::new();
+    let mut spills = 0;
+    for i in 0..nodes.len() {
+        let mut c = 0;
+        while c < end.len() && end[c] >= i { c += 1; }
+        if c == end.len() { end.push(0); }
+        end[c] = last[i];
+        if c >= k { spills += 1; }
+    }
+    spills
+}
+
+/// The chromatic number of the interference graph (= peak live for interval graphs).
+pub fn chromatic(e: &Expr) -> usize {
+    let (nodes, last) = ranges(e);
+    let mut end: Vec<usize> = Vec::new();
+    for i in 0..nodes.len() {
+        let mut c = 0;
+        while c < end.len() && end[c] >= i { c += 1; }
+        if c == end.len() { end.push(0); }
+        end[c] = last[i];
+    }
+    end.len()
+}
+
+/// Latency/height-priority list scheduler: repeatedly emit the ready node (all children scheduled)
+/// with the greatest critical-path height, so long dependency chains start early. Returns a valid
+/// topological order of the DAG.
+pub fn list_schedule(e: &Expr) -> Vec<usize> {
+    let nodes = dag(e);
+    let n = nodes.len();
+    let mut height = vec![0usize; n];
+    for i in 0..n {
+        height[i] = 1 + children(&nodes[i]).iter().map(|c| height[*c]).max().unwrap_or(0);
+    }
+    let mut done = vec![false; n];
+    let mut order = Vec::new();
+    for _ in 0..n {
+        let mut best: Option<usize> = None;
+        for i in 0..n {
+            if !done[i] && children(&nodes[i]).iter().all(|c| done[*c]) {
+                if best.map(|b| height[i] > height[b]).unwrap_or(true) { best = Some(i); }
+            }
+        }
+        let i = best.expect("DAG has a cycle");
+        done[i] = true;
+        order.push(i);
+    }
+    order
+}
+
+/// Number of distinct DAG nodes (shared subexpressions counted once).
+pub fn dag_size(e: &Expr) -> usize {
+    dag(e).len()
+}
