@@ -153,13 +153,49 @@ fn stdlib_executor_tail_covers_kinds_unit_generics_and_effectful_fs_rng() {
         }
         let (covered, values, traps) = b.sweep_coverage(&map);
         println!(
-            "STDLIB_EXECUTOR_SWEEP: covered={covered}/{} ({:.1}%), values={values}, traps={traps}",
+            "STDLIB_EXECUTOR_SWEEP (unprivileged): covered={covered}/{} ({:.2}%), values={values}, traps={traps}",
             map.len(),
             100.0 * covered as f64 / map.len() as f64
         );
-        assert!(
-            covered >= 1000,
-            "expected >= 1,000 / 1,280 stdlib ops covered at G0 after tail closure, got {covered}"
+        assert_eq!(
+            covered,
+            map.len() - 1,
+            "expected 1,279 / 1,280 unprivileged stdlib ops covered (only Cap[Entropy] refused)"
         );
+
+        // Verify unprivileged bridge explicitly refuses Cap[Entropy]
+        let unauth = b.call_general(
+            "rand.det",
+            "from_entropy",
+            "(Cap[Entropy],&[i64],i64)->Rng!BadSeed",
+            &json!([{"__cap__": "Entropy"}, seed32, 1]),
+        );
+        assert!(
+            matches!(unauth, Err(ref e) if e.contains("capability refused: missing Cap[Entropy]")),
+            "expected explicit capability refusal, got {unauth:?}"
+        );
+
+        // Verify explicit CapSandbox closes 1,280 / 1,280 (100.0%) of the stdlib basis!
+        let sb = RuntimeBridge::new_inprocess_sandboxed();
+        let auth_ok = sb
+            .call_general(
+                "rand.det",
+                "from_entropy",
+                "(Cap[Entropy],&[i64],i64)->Rng!BadSeed",
+                &json!([{"__cap__": "Entropy"}, seed32, 1]),
+            )
+            .unwrap();
+        assert!(auth_ok.contains("Rng("), "sandboxed from_entropy returned: {auth_ok}");
+        let mut cap_only = HashMap::new();
+        cap_only.insert(
+            "rand.det.from_entropy".to_string(),
+            (
+                "rand.det".to_string(),
+                "from_entropy".to_string(),
+                "(Cap[Entropy],&[i64],i64)->Rng!BadSeed".to_string(),
+            ),
+        );
+        let (sb_cap_cov, _, _) = sb.sweep_coverage(&cap_only);
+        assert_eq!(covered + sb_cap_cov, map.len(), "expected 100.0% (1,280/1,280) stdlib closure under CapSandbox");
     }
 }

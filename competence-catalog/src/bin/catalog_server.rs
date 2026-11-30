@@ -339,12 +339,25 @@ async fn order_ep(Json(req): Json<OrderReq>) -> Json<Value> {
 /// deeply for some ops, which would overflow a runtime worker's small stack.
 async fn coverage_ep(State(st): State<Arc<AppState>>) -> Json<Value> {
     let entries = st.entries.clone();
-    let (covered, value, trap) = tokio::task::spawn_blocking(move || {
+    let (covered, value, trap, sandboxed_covered) = tokio::task::spawn_blocking(move || {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
                 let bridge = RuntimeBridge::new_inprocess();
-                bridge.sweep_coverage(&entries)
+                let (c, v, t, unc) = bridge.sweep_report(&entries);
+                let sb = RuntimeBridge::new_inprocess_sandboxed();
+                let mut sb_extra = 0usize;
+                for (op, _) in &unc {
+                    if let Some((m, n, sh)) = entries.get(op) {
+                        let single = std::collections::HashMap::from([(
+                            op.clone(),
+                            (m.clone(), n.clone(), sh.clone()),
+                        )]);
+                        let (sc, _, _) = sb.sweep_coverage(&single);
+                        sb_extra += sc;
+                    }
+                }
+                (c, v, t, c + sb_extra)
             })
             .expect("coverage thread")
             .join()
@@ -353,8 +366,15 @@ async fn coverage_ep(State(st): State<Arc<AppState>>) -> Json<Value> {
     .await
     .expect("coverage task");
     let total = st.entries.len();
-    Json(json!({"total": total, "covered": covered, "returned_value": value, "trapped": trap,
-        "coverage_frac": covered as f64 / total as f64}))
+    Json(json!({
+        "total": total,
+        "covered": covered,
+        "sandboxed_covered": sandboxed_covered,
+        "returned_value": value,
+        "trapped": trap,
+        "coverage_frac": covered as f64 / total as f64,
+        "sandboxed_coverage_frac": sandboxed_covered as f64 / total as f64,
+    }))
 }
 
 /// RCE-BENCH: the fixed suite through the gate, with joule receipts (no goalpost).

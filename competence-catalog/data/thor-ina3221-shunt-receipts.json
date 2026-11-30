@@ -1,0 +1,109 @@
+{
+  "evidence_class": "measured_j",
+  "falsifier6_threshold_pct": 5.0,
+  "governor_settle_ms": 2200,
+  "host": "thor-aarch64-tegra",
+  "idle_window_ms": 400,
+  "kernel": "Linux 6.8.12-1021-tegra aarch64",
+  "shunt_topology": {
+    "primary_module_shunt": "TI INA3221 (/sys/class/hwmon/hwmon5: VDD_GPU + VDD_CPU_SOC_MSS + VIN_SYS_5V0)",
+    "carrier_board_shunt": "TI INA238 (/sys/class/hwmon/hwmon6: VIN_CARRIER_TOTAL, reported separately, never summed with INA3221)"
+  },
+  "receipts": [
+    {
+      "workload": "g0_lookup_batch_1000",
+      "evidence_class": "MeasuredShunt",
+      "primary_shunt": "ina3221",
+      "acts": 150000,
+      "individual_lookups": 150000000,
+      "window_ms": 1193.152337,
+      "samples_collected": 421,
+      "pre_idle_module_uw": 19468800.0,
+      "post_idle_module_uw": 19426965.13761468,
+      "idle_drift_pct": 0.21488156632828634,
+      "falsifier6_pass": true,
+      "gross_module_uj": 24580347,
+      "net_dynamic_module_uj": 1376060,
+      "gross_module_uj_per_act": 163.86897683009852,
+      "net_dynamic_uj_per_act": 9.173733333333333,
+      "gross_module_uj_per_single_lookup": 0.16386897683009852,
+      "net_dynamic_uj_per_single_lookup": 0.009173733333333333,
+      "per_rail_mean_uw": [
+        ["VDD_GPU", 0],
+        ["VDD_CPU_SOC_MSS", 13022724],
+        ["VIN_SYS_5V0", 7578456]
+      ],
+      "carrier_ina238_gross_uj": 34782807,
+      "carrier_ina238_mean_uw": 29152025
+    },
+    {
+      "workload": "sovereign_compile_3isa_elf64",
+      "evidence_class": "MeasuredShunt",
+      "primary_shunt": "ina3221",
+      "acts": 20000,
+      "window_ms": 1060.906973,
+      "samples_collected": 370,
+      "pre_idle_module_uw": 19367680.0,
+      "post_idle_module_uw": 19956027.889908258,
+      "idle_drift_pct": 3.0377819641188717,
+      "falsifier6_pass": true,
+      "gross_module_uj": 22056152,
+      "net_dynamic_module_uj": 1196754,
+      "gross_module_uj_per_act": 1102.8075990348318,
+      "net_dynamic_uj_per_act": 59.8377,
+      "per_rail_mean_uw": [
+        ["VDD_GPU", 0],
+        ["VDD_CPU_SOC_MSS", 13307022],
+        ["VIN_SYS_5V0", 7482880]
+      ],
+      "carrier_ina238_gross_uj": 31622428,
+      "carrier_ina238_mean_uw": 29806975
+    },
+    {
+      "workload": "repo_form_jepa_callgraph_synth",
+      "evidence_class": "MeasuredShunt",
+      "primary_shunt": "ina3221",
+      "acts": 25,
+      "window_ms": 4188.0022659999995,
+      "samples_collected": 1448,
+      "pre_idle_module_uw": 19468800.0,
+      "post_idle_module_uw": 19468800.0,
+      "idle_drift_pct": 0.0,
+      "falsifier6_pass": true,
+      "gross_module_uj": 90466858,
+      "net_dynamic_module_uj": 8931479,
+      "gross_module_uj_per_act": 3618674.310576805,
+      "net_dynamic_uj_per_act": 357259.16,
+      "per_rail_mean_uw": [
+        ["VDD_GPU", 0],
+        ["VDD_CPU_SOC_MSS", 14020750],
+        ["VIN_SYS_5V0", 7580685]
+      ],
+      "carrier_ina238_gross_uj": 125152680,
+      "carrier_ina238_mean_uw": 29883623
+    },
+    {
+      "workload": "hil_500hz_actuator_cert",
+      "evidence_class": "MeasuredShunt",
+      "primary_shunt": "ina3221",
+      "acts": 25,
+      "window_ms": 4369.545621,
+      "samples_collected": 1518,
+      "pre_idle_module_uw": 19864960.0,
+      "post_idle_module_uw": 19690504.220183488,
+      "idle_drift_pct": 0.878208563301975,
+      "falsifier6_pass": true,
+      "gross_module_uj": 95444572,
+      "net_dynamic_module_uj": 9024869,
+      "gross_module_uj_per_act": 3817782.883107118,
+      "net_dynamic_uj_per_act": 360994.76,
+      "per_rail_mean_uw": [
+        ["VDD_GPU", 0],
+        ["VDD_CPU_SOC_MSS", 14263255],
+        ["VIN_SYS_5V0", 7579880]
+      ],
+      "carrier_ina238_gross_uj": 131747892,
+      "carrier_ina238_mean_uw": 30151394
+    }
+  ]
+}

@@ -28,6 +28,34 @@ fn external_corpus_rosetta_lift_and_holdout() {
     // Admit canonical gcd+factorial+parity+modpow; the six real same-behavior snippets hit by
     // name-free behavior key; novel fibonacci (x2) misses to the proposer.
     assert_eq!(competence_catalog::rosetta::external_holdout(), (6, 8));
+    // Pass 110: 24-snippet cross-language (Python + Rust + C) corpus + CPython floor-mod & divmod.
+    assert_eq!(competence_catalog::rosetta::polyglot_lift_coverage(), (24, 24));
+    assert_eq!(competence_catalog::rosetta::polyglot_cross_language_holdout(), (20, 24));
+}
+
+#[test]
+fn cpython_floormod_divmod_and_default_args_match_python_semantics() {
+    use competence_catalog::program::{eval_program, lift_program, Env, FnTable};
+    use competence_catalog::rosetta::request_cpython_faithful;
+
+    let py_mod = "def pymod(a, b):\n    return a % b\n";
+    let prog = lift_program(&request_cpython_faithful(py_mod, false).unwrap()).unwrap();
+    // Exact CPython floor-mod sign matrix: (-7)%3 == 2, 7%(-3) == -2, (-7)%(-3) == -1, 7%3 == 1
+    for (a, b, want) in [(-7i128, 3i128, 2i128), (7, -3, -2), (-7, -3, -1), (7, 3, 1), (-6, 3, 0)] {
+        let mut env = Env::from([("a".into(), a), ("b".into(), b)]);
+        let got = eval_program(&prog, &mut env, &mut FnTable::new()).unwrap().unwrap();
+        assert_eq!(got, want, "pymod({a}, {b}): got {got}, want {want}");
+    }
+
+    // divmod + default argument values (`base=10`)
+    let py_dm = "def dsum(n, base=10):\n    x = abs(n)\n    s = 0\n    while x > 0:\n        x, r = divmod(x, base)\n        s += r\n    return s\n";
+    let prog_def = lift_program(&request_cpython_faithful(py_dm, true).unwrap()).unwrap();
+    let mut env10 = Env::from([("a".into(), -987i128)]);
+    assert_eq!(eval_program(&prog_def, &mut env10, &mut FnTable::new()).unwrap(), Some(24));
+
+    let prog_bin = lift_program(&request_cpython_faithful(py_dm, false).unwrap()).unwrap();
+    let mut env2 = Env::from([("a".into(), 29i128), ("b".into(), 2i128)]); // 29 = 0b11101 -> popcount 4
+    assert_eq!(eval_program(&prog_bin, &mut env2, &mut FnTable::new()).unwrap(), Some(4));
 }
 
 #[test]

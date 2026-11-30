@@ -7,7 +7,7 @@
 //! built into the checker, so this executes the *real* verified competence at
 //! the interpreter floor — zero model calls.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -16,6 +16,43 @@ use rcevc_core::{Authority, Checker, Scope, State, Statement, Unit};
 use serde_json::{json, Value};
 
 use crate::CompetenceRecord;
+
+/// Explicit object-capability sandbox (RCE 5.16) governing whether a caller bridge
+/// may synthesize host capability tokens (`Cap[Auth]`) in generated event payloads.
+/// By default (`CapSandbox::unprivileged()`), zero capabilities are held and any
+/// `Cap[...]` stdlib operation is deterministically refused before execution.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapSandbox {
+    granted: BTreeSet<String>,
+}
+
+impl CapSandbox {
+    /// Zero-authority sandbox: refuses every `Cap[Auth]` call.
+    pub fn unprivileged() -> Self {
+        Self { granted: BTreeSet::new() }
+    }
+
+    /// Bounded deterministic sandbox granting standard test authorities (`Entropy`,
+    /// `DirRead`, `DirWrite`, `Clock`, `Net`) for verified sandboxed execution.
+    pub fn deterministic_fixture() -> Self {
+        let mut granted = BTreeSet::new();
+        for auth in ["Entropy", "DirRead", "DirWrite", "Clock", "Net"] {
+            granted.insert(auth.to_string());
+        }
+        Self { granted }
+    }
+
+    /// Grant a named authority struct (`Entropy`, `DirRead`, ...).
+    pub fn grant(&mut self, auth: impl Into<String>) {
+        self.granted.insert(auth.into());
+    }
+
+    /// Check whether `Cap[auth]` is explicitly granted in this sandbox.
+    pub fn is_granted(&self, auth: &str) -> bool {
+        let local = auth.rsplit('.').next().unwrap_or(auth);
+        self.granted.contains(auth) || self.granted.contains(local)
+    }
+}
 
 /// A bridge to the RCE reference runtime.
 #[derive(Clone)]
@@ -28,18 +65,42 @@ pub struct RuntimeBridge {
     /// forking `rce run`. This removes the process-spawn overhead that dominates
     /// the measured energy of a G0 act (the path to the interpreter floor).
     pub in_process: bool,
+    /// Explicit capability grants held by this bridge (`unprivileged` by default).
+    pub caps: CapSandbox,
 }
 
 impl RuntimeBridge {
-    /// A bridge using the given checker binary and work directory (fork mode).
+    /// A bridge using the given checker binary and work directory (fork mode, unprivileged).
     pub fn new(rce_bin: impl Into<PathBuf>, workdir: impl Into<PathBuf>) -> Self {
-        RuntimeBridge { rce_bin: rce_bin.into(), workdir: workdir.into(), in_process: false }
+        RuntimeBridge {
+            rce_bin: rce_bin.into(),
+            workdir: workdir.into(),
+            in_process: false,
+            caps: CapSandbox::unprivileged(),
+        }
     }
 
     /// A bridge that executes in-process through the linked reference
     /// interpreter (`rce_spec_check::cli::run`) — no process fork per act.
+    /// Defaults to `CapSandbox::unprivileged()`.
     pub fn new_inprocess() -> Self {
-        RuntimeBridge { rce_bin: PathBuf::new(), workdir: PathBuf::new(), in_process: true }
+        RuntimeBridge {
+            rce_bin: PathBuf::new(),
+            workdir: PathBuf::new(),
+            in_process: true,
+            caps: CapSandbox::unprivileged(),
+        }
+    }
+
+    /// Attach an explicit `CapSandbox` policy to this runtime bridge.
+    pub fn with_caps(mut self, caps: CapSandbox) -> Self {
+        self.caps = caps;
+        self
+    }
+
+    /// In-process bridge configured with `CapSandbox::deterministic_fixture()`.
+    pub fn new_inprocess_sandboxed() -> Self {
+        Self::new_inprocess().with_caps(CapSandbox::deterministic_fixture())
     }
 
     /// Execute a unary `math` function (f64 -> f64) on `x`, returning the result.
@@ -152,6 +213,11 @@ impl RuntimeBridge {
         let mut subst: HashMap<String, String> = HashMap::new();
         for (i, (raw, val)) in argtypes.iter().zip(arr.iter()).enumerate() {
             let (declared_base, rk) = strip_ref(raw);
+            if let Some(auth) = declared_base.strip_prefix("Cap[").and_then(|s| s.strip_suffix(']')) {
+                if !self.caps.is_granted(auth.trim()) {
+                    return Err(format!("capability refused: missing Cap[{}]", auth.trim()));
+                }
+            }
             let base = resolve_type(&declared_base, val);
             let (ety, lit) = if let Some(cl) = marshal_collection(&base, val) {
                 cl
@@ -237,12 +303,16 @@ fn infer_scalar(val: &Value) -> String {
 /// Recursively resolve erased generics (`T`, `T0`, `List[T]`) to concrete types
 /// from the JSON value, so a generic operation instantiates consistently.
 fn resolve_type(base: &str, val: &Value) -> String {
-    // A type variable is a single uppercase letter optionally followed by digits
-    // (T, K, V, T0, K1…); multi-letter names (Big, Mat, Dur) are structs.
-    let mut cs = base.chars();
-    let is_gen = matches!(cs.next(), Some(c) if c.is_ascii_uppercase()) && cs.all(|c| c.is_ascii_digit());
-    if is_gen {
+    if is_generic_var(base) {
         return infer_scalar(val);
+    }
+    if let Some(inner) = base.strip_suffix('?') {
+        let inner_resolved = if val.is_null() {
+            if is_generic_var(inner) { "i64".to_string() } else { inner.to_string() }
+        } else {
+            resolve_type(inner, val)
+        };
+        return format!("{inner_resolved}?");
     }
     if let Some(inner) = base.strip_prefix("List[").and_then(|s| s.strip_suffix(']')) {
         let ev = val.as_array().and_then(|a| a.first()).unwrap_or(val);
@@ -255,8 +325,12 @@ fn resolve_type(base: &str, val: &Value) -> String {
     base.to_string()
 }
 
-/// Whether a type is a generic variable (single uppercase letter + optional digits).
+/// Whether a type is a generic variable (single uppercase letter + optional digits),
+/// excluding real single-letter stdlib kinds (`ui.ecma.V`).
 fn is_generic_var(t: &str) -> bool {
+    if t == "V" {
+        return false;
+    }
     let mut cs = t.chars();
     matches!(cs.next(), Some(c) if c.is_ascii_uppercase()) && cs.all(|c| c.is_ascii_digit())
 }
@@ -279,6 +353,14 @@ fn split_param(t: &str) -> (String, String) {
 fn unify_generics(declared: &str, concrete: &str, subst: &mut HashMap<String, String>) {
     if is_generic_var(declared) {
         subst.entry(declared.to_string()).or_insert_with(|| concrete.to_string());
+        return;
+    }
+    if let Some(di) = declared.strip_suffix('?') {
+        let ci = concrete
+            .strip_suffix('?')
+            .or_else(|| concrete.strip_prefix("Option[").and_then(|s| s.strip_suffix(']')))
+            .unwrap_or(concrete);
+        unify_generics(di, ci, subst);
         return;
     }
     let (dname, dinner) = split_param(declared);
@@ -439,6 +521,13 @@ fn lookup_struct(base: &str) -> Option<(String, &'static StructDef)> {
         let local = base.rsplit('.').next().unwrap_or(base).to_string();
         return Some((local, sd));
     }
+    if let Some((prefix, local)) = base.rsplit_once('.') {
+        if let Some(sd) = reg.get(local) {
+            if sd.module == prefix || sd.module.ends_with(&format!(".{prefix}")) {
+                return Some((local.to_string(), sd));
+            }
+        }
+    }
     None
 }
 
@@ -447,6 +536,24 @@ fn lookup_struct(base: &str) -> Option<(String, &'static StructDef)> {
 fn event_type_of(base: &str) -> Option<String> {
     if INT_TYPES.contains(&base) || base == "f32" || base == "f64" || base == "bool" || base == "text" {
         return Some(base.to_string());
+    }
+    if let Some(auth) = base.strip_prefix("Cap[").and_then(|s| s.strip_suffix(']')) {
+        let auth_local = auth.trim().rsplit('.').next().unwrap_or(auth.trim());
+        return Some(format!("Cap[{auth_local}]"));
+    }
+    if let Some(inner) = base.strip_suffix('?') {
+        return event_type_of(inner).map(|t| format!("Option[{t}]"));
+    }
+    if let Some(inner) = base.strip_prefix("Option[").and_then(|s| s.strip_suffix(']')) {
+        return event_type_of(inner).map(|t| format!("Option[{t}]"));
+    }
+    if let Some(inner) = base.strip_prefix("Map[").and_then(|s| s.strip_suffix(']')) {
+        let parts = split_top_level(inner);
+        if parts.len() == 2 {
+            let k = event_type_of(&parts[0])?;
+            let v = event_type_of(&parts[1])?;
+            return Some(format!("Map[{k}, {v}]"));
+        }
     }
     if let Some(inner) = base.strip_prefix("List[").and_then(|s| s.strip_suffix(']')) {
         return event_type_of(inner).map(|t| format!("List[{t}]"));
@@ -507,7 +614,7 @@ fn marshal_pparser(val: &Value) -> Option<String> {
 #[derive(Clone)]
 struct KindDef {
     module: String,
-    ctors: HashMap<String, Vec<(String, String)>>,
+    ctors: BTreeMap<String, Vec<(String, String)>>,
 }
 
 /// The kind registry (PList, Jv, JsonDoc, Cbor, V, Val, Data, Body, …), keyed by
@@ -521,7 +628,7 @@ fn kind_registry() -> &'static HashMap<String, KindDef> {
         if let Some(obj) = v.as_object() {
             for (name, def) in obj {
                 let module = def["module"].as_str().unwrap_or("").to_string();
-                let mut ctors = HashMap::new();
+                let mut ctors = BTreeMap::new();
                 if let Some(cs) = def["ctors"].as_object() {
                     for (ctor, fields) in cs {
                         let fs: Vec<(String, String)> = fields.as_object()
@@ -547,7 +654,7 @@ fn collect_type_modules_depth(
     uses: &mut std::collections::BTreeSet<String>,
     depth: u32,
 ) {
-    if depth > 4 {
+    if depth > 8 {
         return;
     }
     if let Some((ok, _err)) = ty.split_once('!') {
@@ -573,6 +680,16 @@ fn collect_type_modules_depth(
         }
         return;
     }
+    let qual_primary = format!("{primary_mod}.{ty}");
+    if let Some(sd) = struct_registry().get(&qual_primary) {
+        for (_, ft) in &sd.fields {
+            collect_type_modules_depth(ft, primary_mod, uses, depth + 1);
+        }
+        return;
+    }
+    if kind_registry().contains_key(&qual_primary) {
+        return;
+    }
     if let Some((_, sd)) = lookup_struct(ty) {
         if !sd.module.is_empty() && sd.module != primary_mod {
             uses.insert(sd.module.clone());
@@ -596,6 +713,13 @@ fn lookup_kind(base: &str) -> Option<(String, &'static KindDef)> {
     let reg = kind_registry();
     if let Some(kd) = reg.get(base) {
         return Some((base.rsplit('.').next().unwrap_or(base).to_string(), kd));
+    }
+    if let Some((prefix, local)) = base.rsplit_once('.') {
+        if let Some(kd) = reg.get(local) {
+            if kd.module == prefix || kd.module.ends_with(&format!(".{prefix}")) {
+                return Some((local.to_string(), kd));
+            }
+        }
     }
     None
 }
@@ -661,6 +785,34 @@ fn marshal_lit(base: &str, val: &Value) -> Option<String> {
         let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
         return Some(format!("\"{esc}\""));
     }
+    if base.starts_with("Cap[") && base.ends_with(']') {
+        return Some("()".to_string());
+    }
+    if let Some(inner) = base.strip_suffix('?')
+        .or_else(|| base.strip_prefix("Option[").and_then(|s| s.strip_suffix(']')))
+    {
+        if val.is_null() {
+            return Some("none".to_string());
+        }
+        let lit = marshal_lit(inner, val)?;
+        return Some(format!("some({lit})"));
+    }
+    if let Some(inner) = base.strip_prefix("Map[").and_then(|s| s.strip_suffix(']')) {
+        let parts = split_top_level(inner);
+        if parts.len() == 2 {
+            let obj = val.as_object()?;
+            if obj.is_empty() {
+                return Some("{}".to_string());
+            }
+            let mut entries = Vec::new();
+            for (k, v) in obj {
+                let klit = marshal_lit(&parts[0], &Value::String(k.clone()))?;
+                let vlit = marshal_lit(&parts[1], v)?;
+                entries.push(format!("{klit}: {vlit}"));
+            }
+            return Some(format!("{{{}}}", entries.join(", ")));
+        }
+    }
     let inner = base.strip_prefix("List[").and_then(|s| s.strip_suffix(']'))
         .or_else(|| base.strip_prefix('[').and_then(|s| s.strip_suffix(']')));
     if let Some(inner) = inner {
@@ -701,7 +853,7 @@ fn state_init(ret: &str) -> Option<(String, String)> {
 }
 
 fn state_init_at(ret: &str, depth: u32) -> Option<(String, String)> {
-    if depth > 4 || ret == "()" {
+    if depth > 8 || ret == "()" {
         return None;
     }
     if let Some((ok, err)) = ret.split_once('!') {
@@ -711,6 +863,18 @@ fn state_init_at(ret: &str, depth: u32) -> Option<(String, String)> {
     if let Some(inner) = ret.strip_suffix('?') {
         let t = event_type_of(inner)?;
         return Some((format!("Option[{t}]"), "none".into()));
+    }
+    if let Some(inner) = ret.strip_prefix("Option[").and_then(|s| s.strip_suffix(']')) {
+        let t = event_type_of(inner)?;
+        return Some((format!("Option[{t}]"), "none".into()));
+    }
+    if let Some(inner) = ret.strip_prefix("Map[").and_then(|s| s.strip_suffix(']')) {
+        let parts = split_top_level(inner);
+        if parts.len() == 2 {
+            let k = event_type_of(&parts[0])?;
+            let v = event_type_of(&parts[1])?;
+            return Some((format!("Map[{k}, {v}]"), "{}".into()));
+        }
     }
     if INT_TYPES.contains(&ret) {
         return Some((ret.to_string(), "0".into()));
@@ -738,7 +902,12 @@ fn state_init_at(ret: &str, depth: u32) -> Option<(String, String)> {
         if let Some((ctor, _)) = kd.ctors.iter().find(|(_, f)| f.is_empty()) {
             return Some((local, ctor.clone()));
         }
-        let (ctor, fields) = kd.ctors.iter().next()?;
+        let chosen = kd
+            .ctors
+            .iter()
+            .find(|(_, fs)| !fs.iter().any(|(_, ft)| ft.contains(&local) || ft.contains("Box[")))
+            .or_else(|| kd.ctors.iter().next())?;
+        let (ctor, fields) = chosen;
         let mut parts = Vec::new();
         for (fname, ftype) in fields {
             let (_, init) = state_init_at(ftype, depth + 1)?;
@@ -965,9 +1134,18 @@ fn default_val_at(base: &str, depth: u32) -> Option<Value> {
     if base == "bool" { return Some(json!(true)); }
     if base == "text" { return Some(json!("a")); }
     if is_generic_var(base) { return Some(json!(2)); }
+    if let Some(auth) = base.strip_prefix("Cap[").and_then(|s| s.strip_suffix(']')) {
+        return Some(json!({"__cap__": auth.trim()}));
+    }
+    if base.ends_with('?') || (base.starts_with("Option[") && base.ends_with(']')) {
+        return Some(Value::Null);
+    }
+    if base.starts_with("Map[") && base.ends_with(']') {
+        return Some(json!({}));
+    }
     if let Some(inner) = base.strip_prefix("List[").and_then(|s| s.strip_suffix(']'))
         .or_else(|| base.strip_prefix('[').and_then(|s| s.strip_suffix(']'))) {
-        if depth > 3 { return Some(json!([])); }
+        if depth > 6 { return Some(json!([])); }
         let e = default_val_at(inner, depth + 1)?;
         return Some(json!([e.clone(), e]));
     }
@@ -990,19 +1168,23 @@ fn default_val_at(base: &str, depth: u32) -> Option<Value> {
     }
     if base == "Op" { return Some(json!("Abs")); }
     if base == "PParser" { return Some(json!("PDigit")); }
-    if let Some((_, def)) = lookup_kind(base) {
-        // Prefer a nullary constructor (terminates recursion); else recurse bounded.
+    if let Some((local, def)) = lookup_kind(base) {
+        // Prefer a nullary constructor (terminates recursion); else prefer non-recursive; else recurse bounded.
         if let Some((ctor, _fields)) = def.ctors.iter().find(|(_, f)| f.is_empty()) {
             return Some(json!(ctor.clone()));
         }
-        if depth > 3 { return None; }
-        let (ctor, fields) = def.ctors.iter().next()?;
+        if depth > 6 { return None; }
+        let (ctor, fields) = def
+            .ctors
+            .iter()
+            .find(|(_, fs)| !fs.iter().any(|(_, ft)| ft.contains(&local) || ft.contains("Box[")))
+            .or_else(|| def.ctors.iter().next())?;
         let mut o = serde_json::Map::new();
         for (fname, ftype) in fields { o.insert(fname.clone(), default_val_at(ftype, depth + 1)?); }
         return Some(json!({ ctor.clone(): Value::Object(o) }));
     }
     if let Some((_, def)) = lookup_struct(base) {
-        if depth > 3 { return None; }
+        if depth > 6 { return None; }
         let mut o = serde_json::Map::new();
         for (fname, ftype) in &def.fields { o.insert(fname.clone(), default_val_at(ftype, depth + 1)?); }
         return Some(Value::Object(o));
@@ -1028,15 +1210,37 @@ impl RuntimeBridge {
     /// if it marshals and runs (a value or a real trap); the rest are refused with
     /// a reason. This is the live executor-coverage measurement (the ≥90% bar).
     pub fn sweep_coverage(&self, entries: &HashMap<String, (String, String, String)>) -> (usize, usize, usize) {
+        let (c, v, t, _) = self.sweep_report(entries);
+        (c, v, t)
+    }
+
+    /// Detailed coverage sweep returning `(covered, values, traps, uncovered_reasons)`.
+    pub fn sweep_report(
+        &self,
+        entries: &HashMap<String, (String, String, String)>,
+    ) -> (usize, usize, usize, Vec<(String, String)>) {
         let (mut covered, mut value, mut trap) = (0, 0, 0);
-        for (_op, (module, name, shape)) in entries {
-            let Some(args) = default_args_for_shape(shape) else { continue };
+        let mut uncovered = Vec::new();
+        for (op, (module, name, shape)) in entries {
+            let Some(args) = default_args_for_shape(shape) else {
+                uncovered.push((op.clone(), format!("no_default_args for {shape}")));
+                continue;
+            };
             match self.call_general(module, name, shape, &args) {
-                Ok(_) => { covered += 1; value += 1; }
-                Err(e) if e.starts_with("runtime refused") => { covered += 1; trap += 1; }
-                Err(_) => {}
+                Ok(_) => {
+                    covered += 1;
+                    value += 1;
+                }
+                Err(e) if e.starts_with("runtime refused") => {
+                    covered += 1;
+                    trap += 1;
+                }
+                Err(e) => {
+                    uncovered.push((op.clone(), format!("{e} [shape={shape}]")));
+                }
             }
         }
-        (covered, value, trap)
+        uncovered.sort_by(|a, b| a.0.cmp(&b.0));
+        (covered, value, trap, uncovered)
     }
 }

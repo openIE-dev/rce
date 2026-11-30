@@ -176,14 +176,50 @@ fn riscv_known_vectors() {
 fn riscv_model_core_matches_replay_gate() {
     // No RISC-V toolchain on this host: execute our emitted bytes on the built-in RV64IM model
     // core and compare to the declared results (model, not silicon).
-    use competence_catalog::riscv::{assemble_riscv, run};
+    use competence_catalog::riscv::{assemble_riscv, emit_elf64_linux, run, run_elf64};
     let t = Target { arch: Arch::RiscV, has_fma: false };
     for (src, want) in PROGRAMS {
         let asm = compile_program(src, &t).unwrap();
         let code = assemble_riscv(&asm).unwrap();
         let got = run(&code, [2, 3, 4]).unwrap();
         assert_eq!(got as i128, *want, "riscv model: {src}");
+
+        // Standalone static Linux ELF64 (`EM_RISCV = 243`) emission + syscall execution
+        let elf = emit_elf64_linux(&asm, [2, 3, 4]).unwrap();
+        assert_eq!(&elf[0..4], b"\x7fELF");
+        assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 243);
+        let (stdout, code_exit) = run_elf64(&elf).unwrap();
+        assert_eq!(code_exit, 0);
+        assert_eq!(stdout.trim().parse::<i128>().unwrap(), *want, "riscv elf64: {src}");
+
+        // If `qemu-riscv64` is installed on this Linux host, run the actual ELF64 binary!
+        if std::path::Path::new("/usr/bin/qemu-riscv64").exists() {
+            let bin = std::env::temp_dir().join(format!("rce_rv64_test_{}", std::process::id()));
+            std::fs::write(&bin, &elf).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let qout = std::process::Command::new("/usr/bin/qemu-riscv64").arg(&bin).output().unwrap();
+            let _ = std::fs::remove_file(&bin);
+            assert!(qout.status.success(), "qemu-riscv64 failed on {src}");
+            assert_eq!(
+                String::from_utf8_lossy(&qout.stdout).trim().parse::<i128>().unwrap(),
+                *want,
+                "qemu-riscv64 parity: {src}"
+            );
+        }
     }
+
+    // Negative and zero decimal formatting in `_start`
+    let neg_asm = compile_program("return 0 - (a * 100 + b * 10 + c);", &t).unwrap();
+    let (neg_out, neg_rc) = run_elf64(&emit_elf64_linux(&neg_asm, [2, 3, 4]).unwrap()).unwrap();
+    assert_eq!((neg_out.trim(), neg_rc), ("-234", 0));
+
+    let zero_asm = compile_program("return a - a;", &t).unwrap();
+    let (zero_out, zero_rc) = run_elf64(&emit_elf64_linux(&zero_asm, [2, 3, 4]).unwrap()).unwrap();
+    assert_eq!((zero_out.trim(), zero_rc), ("0", 0));
 }
 
 #[test]
