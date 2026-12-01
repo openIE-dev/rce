@@ -101,6 +101,7 @@ pub mod unsilo;
 pub mod value;
 pub mod workflow;
 pub mod worldmodel;
+pub mod nucleus_basis;
 
 use std::collections::BTreeMap;
 
