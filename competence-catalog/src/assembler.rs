@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ins {
     MovImm(u32, u16),
+    /// MOVN Wd, #imm16 (Wd = !imm16: negative constants down to -65536).
+    Movn(u32, u16),
+    /// MOVK Wd, #imm16, LSL #(16*hw) (insert a halfword, keep the rest).
+    Movk(u32, u16, u8),
     MovReg(u32, u32),
     Add(u32, u32, u32),
     Sub(u32, u32, u32),
@@ -106,6 +110,20 @@ pub fn parse_line(line: &str) -> Result<Ins, String> {
                 Ok(Ins::Sub(r(0)?, r(1)?, r(2)?))
             }
         }
+        "movn" | "movk" => {
+            let imm = args.get(1).and_then(|a| a.strip_prefix('#'))
+                .ok_or_else(|| format!("bad {op} immediate in {line}"))?
+                .parse::<u16>().map_err(|e| e.to_string())?;
+            if op == "movn" {
+                return Ok(Ins::Movn(r(0)?, imm));
+            }
+            let hw = match args.get(2).map(|a| a.trim()) {
+                None | Some("lsl #0") => 0,
+                Some("lsl #16") => 1,
+                Some(other) => return Err(format!("bad movk shift {other}")),
+            };
+            Ok(Ins::Movk(r(0)?, imm, hw))
+        }
         "subs" => Ok(Ins::Subs(r(0)?, r(1)?, r(2)?)),
         "stur" => {
             let (rn, off) = memref(args[1], args[2])?;
@@ -130,6 +148,8 @@ pub fn parse_line(line: &str) -> Result<Ins, String> {
 pub fn encode(i: &Ins) -> u32 {
     match *i {
         Ins::MovImm(d, imm) => 0x5280_0000 | ((imm as u32) << 5) | d,
+        Ins::Movn(d, imm) => 0x1280_0000 | ((imm as u32) << 5) | d,
+        Ins::Movk(d, imm, hw) => 0x7280_0000 | ((hw as u32 & 1) << 21) | ((imm as u32) << 5) | d,
         Ins::MovReg(d, m) => 0x2A00_0000 | (m << 16) | (31 << 5) | d, // ORR Wd,WZR,Wm
         Ins::Add(d, n, m) => 0x0B00_0000 | (m << 16) | (n << 5) | d,
         Ins::Sub(d, n, m) => 0x4B00_0000 | (m << 16) | (n << 5) | d,
@@ -183,22 +203,23 @@ pub fn assemble(asm: &str) -> Result<Vec<u8>, String> {
             prog.push(P::Ins(parse_line(t)?));
         }
     }
+    // Branch offsets in instructions: B/BL reach +/-2^25, B.cond +/-2^18; never truncate.
+    let offset = |lbl: &str, i: usize, bits: u32| -> Result<u32, String> {
+        let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
+        let off = t as i64 - i as i64;
+        let reach = 1i64 << (bits - 1);
+        if !(-reach..reach).contains(&off) {
+            return Err(format!("branch to {lbl} ({off} instructions) is out of range"));
+        }
+        Ok((off as u32) & ((1u32 << bits) - 1))
+    };
     let mut out = Vec::new();
     for (i, p) in prog.iter().enumerate() {
         let w = match p {
             P::Ins(ins) => encode(ins),
-            P::B(lbl) => {
-                let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
-                0x1400_0000 | (((t as i64 - i as i64) as u32) & 0x03FF_FFFF)
-            }
-            P::Bcond(c, lbl) => {
-                let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
-                0x5400_0000 | ((((t as i64 - i as i64) as u32) & 0x7_FFFF) << 5) | *c as u32
-            }
-            P::Bl(lbl) => {
-                let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
-                0x9400_0000 | (((t as i64 - i as i64) as u32) & 0x03FF_FFFF)
-            }
+            P::B(lbl) => 0x1400_0000 | offset(lbl, i, 26)?,
+            P::Bcond(c, lbl) => 0x5400_0000 | (offset(lbl, i, 19)? << 5) | *c as u32,
+            P::Bl(lbl) => 0x9400_0000 | offset(lbl, i, 26)?,
         };
         out.extend_from_slice(&w.to_le_bytes());
     }

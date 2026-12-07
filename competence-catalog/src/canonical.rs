@@ -31,6 +31,15 @@ fn is_commutative(op: &str) -> bool {
     matches!(op, "+" | "*" | "==" | "!=" | "and" | "or" | "&" | "|")
 }
 
+/// Whether `e` always evaluates to 0 or 1.
+fn is_boolean(e: &Expr) -> bool {
+    match e {
+        Expr::Bool(..) | Expr::Not(..) => true,
+        Expr::Bin(op, ..) => matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"),
+        _ => false,
+    }
+}
+
 /// Behavior-preserving normalization to canonical shape.
 pub fn normalize(e: Expr) -> Expr {
     use Expr::*;
@@ -97,10 +106,12 @@ pub fn normalize(e: Expr) -> Expr {
             Neg(Box::new(a), l)
         }
         Not(a, l) => {
-            let a = normalize(*a);
-            if let Not(inner, _) = a { return *inner; }
-            if let Bool(b, _) = a { return Bool(!b, l); }
-            Not(Box::new(a), l)
+            // `!!x` is `x` only when `x` is already 0/1; otherwise it is `x != 0`.
+            match normalize(*a) {
+                Not(inner, _) if is_boolean(&inner) => *inner,
+                Bool(b, _) => Bool(!b, l),
+                a => Not(Box::new(a), l),
+            }
         }
         If(c, t, f, l) => {
             let c = normalize(*c);

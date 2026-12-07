@@ -160,7 +160,10 @@ fn enc_j(rd: u32, imm: i32) -> u32 {
         | (((i >> 12) & 0xff) << 12) | (rd << 7) | 0x6f
 }
 
-/// Assemble RISC-V text to little-endian machine code (two-pass label resolution).
+/// Assemble RISC-V text to little-endian machine code. Labels resolve in two passes plus branch
+/// relaxation: a conditional branch reaches +/-4 KiB, so one whose label is farther becomes the
+/// inverted branch over a `jal x0, label` (+/-1 MiB). Long forms only grow the code, so the
+/// layout is iterated to a fixed point; a jump out of `jal` range is an error, never truncated.
 pub fn assemble_riscv(asm: &str) -> Result<Vec<u8>, String> {
     let mut prog: Vec<R> = Vec::new();
     let mut labels: BTreeMap<String, usize> = BTreeMap::new();
@@ -173,7 +176,42 @@ pub fn assemble_riscv(asm: &str) -> Result<Vec<u8>, String> {
         }
         prog.extend(parse_line(t)?);
     }
-    let mut out = Vec::new();
+    let target = |lbl: &str| labels.get(lbl).copied().ok_or_else(|| format!("undefined label {lbl}"));
+    // Byte address of every instruction (and of the end, where a trailing label points).
+    let layout = |long: &[bool]| -> Vec<i64> {
+        let mut addr = Vec::with_capacity(prog.len() + 1);
+        let mut at = 0i64;
+        for &l in long {
+            addr.push(at);
+            at += if l { 8 } else { 4 };
+        }
+        addr.push(at);
+        addr
+    };
+    let mut long = vec![false; prog.len()];
+    loop {
+        let addr = layout(&long);
+        let mut changed = false;
+        for (i, ins) in prog.iter().enumerate() {
+            if let R::Btype { lbl, .. } = ins {
+                let off = addr[target(lbl)?] - addr[i];
+                if !long[i] && !(-4096..4096).contains(&off) {
+                    long[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    let addr = layout(&long);
+    let jal_off = |from: i64, lbl: &str| -> Result<i32, String> {
+        let off = addr[target(lbl)?] - from;
+        if !(-(1 << 20)..(1 << 20)).contains(&off) {
+            return Err(format!("jump to {lbl} ({off} bytes) is out of JAL range"));
+        }
+        Ok(off as i32)
+    };
+    let mut out = Vec::with_capacity(addr[prog.len()] as usize);
     for (i, ins) in prog.iter().enumerate() {
         let w = match ins {
             R::Rtype { f7, f3, rd, rs1, rs2 } => enc_r(*f7, *f3, *rd, *rs1, *rs2),
@@ -181,14 +219,13 @@ pub fn assemble_riscv(asm: &str) -> Result<Vec<u8>, String> {
             R::Stype { f3, rs1, rs2, imm } => enc_s(*f3, *rs1, *rs2, *imm),
             R::Lui { rd, imm } => (imm << 12) | (rd << 7) | 0x37,
             R::Ecall => 0x0000_0073,
-            R::Btype { f3, rs1, rs2, lbl } => {
-                let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
-                enc_b(*f3, *rs1, *rs2, (t as i64 - i as i64) as i32 * 4)
+            R::Btype { f3, rs1, rs2, lbl } if long[i] => {
+                // Inverted condition (beq<->bne, blt<->bge, bltu<->bgeu) skips the jump.
+                out.extend_from_slice(&enc_b(*f3 ^ 1, *rs1, *rs2, 8).to_le_bytes());
+                enc_j(0, jal_off(addr[i] + 4, lbl)?)
             }
-            R::Jtype { rd, lbl } => {
-                let t = *labels.get(lbl).ok_or_else(|| format!("undefined label {lbl}"))?;
-                enc_j(*rd, (t as i64 - i as i64) as i32 * 4)
-            }
+            R::Btype { f3, rs1, rs2, lbl } => enc_b(*f3, *rs1, *rs2, (addr[target(lbl)?] - addr[i]) as i32),
+            R::Jtype { rd, lbl } => enc_j(*rd, jal_off(addr[i], lbl)?),
         };
         out.extend_from_slice(&w.to_le_bytes());
     }
