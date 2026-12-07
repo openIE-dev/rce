@@ -25,6 +25,9 @@ axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 ureq = { version = "2", features = ["json"] }
 
+[dev-dependencies]
+proptest = "1"
+
 [[bin]]
 name = "catalog-server"
 path = "src/bin/catalog_server.rs"

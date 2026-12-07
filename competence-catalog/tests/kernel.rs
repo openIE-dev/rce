@@ -97,28 +97,36 @@ fn x86_frame_vectors_and_kernel() {
     assert!(assemble_x86(&asm).unwrap().len() > 0);
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn kernel_meaning_preserved_on_silicon() {
-    let dir = std::env::temp_dir();
-    let mut ran = 0;
-    for (i, (src, want)) in PROGRAMS.iter().enumerate() {
-        let asm = compile_program(src, &arm()).unwrap();
-        let s = dir.join(format!("rce_kernel_{i}.s"));
-        let c = dir.join(format!("rce_kernel_{i}.c"));
-        let bin = dir.join(format!("rce_kernel_{i}"));
-        std::fs::write(&s, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
-        std::fs::write(&c, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
-        let ok = std::process::Command::new("clang")
-            .args([s.to_str().unwrap(), c.to_str().unwrap(), "-o", bin.to_str().unwrap()])
-            .output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { continue; }
-        let out = std::process::Command::new(&bin).output().unwrap();
-        let got: i128 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-999);
-        assert_eq!(got, *want, "silicon: {src}");
-        ran += 1;
+    // Every kernel program on the host CPU (ARM64 or x86-64), at the probes and at negatives.
+    use competence_catalog::native::{host_arch, run_batch, NativeCase};
+    let Some(arch) = host_arch() else { return };
+    let t = Target { arch, has_fma: true };
+    let probes = [[2, 3, 4], [-7, 3, 5], [5, -2, 1]];
+    let mut cases = Vec::new();
+    let mut wants = Vec::new();
+    for (src, _) in PROGRAMS {
+        let stmt = lift_program(src).unwrap();
+        let (mut ps, mut ws) = (Vec::new(), Vec::new());
+        for p in probes {
+            let mut env = Env::new();
+            for (n, v) in ["a", "b", "c"].into_iter().zip(p) {
+                env.insert(n.into(), v as i128);
+            }
+            if let Ok(Some(w)) = eval_program(&stmt, &mut env, &mut FnTable::new()) {
+                ps.push(p);
+                ws.push(w as i32);
+            }
+        }
+        cases.push(NativeCase { asm: compile_program(src, &t).unwrap(), probes: ps });
+        wants.push(ws);
     }
-    assert!(ran > 0, "expected clang on the dev host");
+    let got = run_batch(arch, &cases).expect("native run");
+    for (((src, want), g), w) in PROGRAMS.iter().zip(got).zip(wants) {
+        assert_eq!(g, w, "silicon: {src}");
+        assert_eq!(g[0] as i128, *want, "silicon at (2,3,4): {src}");
+    }
 }
 
 #[test]
@@ -138,29 +146,20 @@ fn kernel_opt_tier_shrinks_and_preserves_meaning() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn kernel_opt_meaning_on_silicon() {
-    let dir = std::env::temp_dir();
+    use competence_catalog::native::{host_arch, run_batch, NativeCase};
+    let Some(arch) = host_arch() else { return };
     let srcs = [("return (2+3)*a + 0*b + 1*4;", 14), ("let x = 2*3; return x + a*1 + 0;", 8)];
-    let mut ran = 0;
-    for (i, (src, want)) in srcs.iter().enumerate() {
-        let asm = compile_program_opt(src, &arm()).unwrap();
-        let s = dir.join(format!("rce_opt_{i}.s"));
-        let c = dir.join(format!("rce_opt_{i}.c"));
-        let bin = dir.join(format!("rce_opt_{i}"));
-        std::fs::write(&s, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
-        std::fs::write(&c, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
-        let ok = std::process::Command::new("clang")
-            .args([s.to_str().unwrap(), c.to_str().unwrap(), "-o", bin.to_str().unwrap()])
-            .output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { continue; }
-        let out = std::process::Command::new(&bin).output().unwrap();
-        let got: i128 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-999);
-        assert_eq!(got, *want, "opt silicon: {src}");
-        ran += 1;
+    let t = Target { arch, has_fma: true };
+    let cases: Vec<NativeCase> = srcs
+        .iter()
+        .map(|(src, _)| NativeCase { asm: compile_program_opt(src, &t).unwrap(), probes: vec![[2, 3, 4]] })
+        .collect();
+    let got = run_batch(arch, &cases).expect("native run");
+    for ((src, want), g) in srcs.iter().zip(got) {
+        assert_eq!(g[0], *want, "opt silicon: {src}");
     }
-    assert!(ran > 0, "expected clang on the dev host");
 }
 
 #[test]

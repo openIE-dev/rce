@@ -144,52 +144,37 @@ fn own_assemblers_match_system_toolchain() {
     assert!(checked > 0, "expected the system toolchain on the dev host");
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn comparisons_and_conditionals_meaning_preserved_on_silicon() {
-    let cases: Vec<(String, i64)> = vec![
-        (compile_src("a<b", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 1),
-        (compile_src("a>=c", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 0),
-        (compile_src("a<b && b<c", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 1),
-        (compile_src("a>b || b==c", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 0),
-        (competence_catalog::compiler::compile_if_src("a<b", "a", "c", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 2),
-        (competence_catalog::compiler::compile_if_src("a>b", "a", "c", &Target { arch: Arch::Arm64, has_fma: true }).unwrap(), 4),
+    use competence_catalog::native::{host_arch, run_batch, NativeCase};
+    let Some(arch) = host_arch() else { return };
+    let t = Target { arch, has_fma: true };
+    let cases: Vec<(String, i32)> = vec![
+        (compile_src("a<b", &t).unwrap(), 1),
+        (compile_src("a>=c", &t).unwrap(), 0),
+        (compile_src("a<b && b<c", &t).unwrap(), 1),
+        (compile_src("a>b || b==c", &t).unwrap(), 0),
+        (competence_catalog::compiler::compile_if_src("a<b", "a", "c", &t).unwrap(), 2),
+        (competence_catalog::compiler::compile_if_src("a>b", "a", "c", &t).unwrap(), 4),
     ];
-    let dir = std::env::temp_dir();
-    for (i, (asm, want)) in cases.iter().enumerate() {
-        let s = dir.join(format!("rce_cmp_{i}.s"));
-        let c = dir.join(format!("rce_cmp_{i}.c"));
-        let bin = dir.join(format!("rce_cmp_{i}"));
-        std::fs::write(&s, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
-        std::fs::write(&c, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
-        let ok = std::process::Command::new("clang")
-            .args([s.to_str().unwrap(), c.to_str().unwrap(), "-o", bin.to_str().unwrap()])
-            .output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { continue; }
-        let out = std::process::Command::new(&bin).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().parse::<i64>().unwrap(), *want, "case {i}");
+    let native: Vec<NativeCase> = cases.iter().map(|(asm, _)| NativeCase { asm: asm.clone(), probes: vec![[2, 3, 4]] }).collect();
+    let got = run_batch(arch, &native).expect("native run");
+    for (i, ((_, want), g)) in cases.iter().zip(got).enumerate() {
+        assert_eq!(g[0], *want, "case {i}");
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
-fn emitted_arm64_assembles_and_runs_meaning_preserved() {
-    // Our own compiler's ARM64 output, assembled+run on real silicon (system assembler used only
-    // as a verification tool; the compiler itself uses no LLVM). a*b+c with (2,3,4) = 10.
-    for has_fma in [true, false] {
-        let t = Target { arch: Arch::Arm64, has_fma };
-        let asm = compile_src("a*b+c", &t).unwrap();
-        let dir = std::env::temp_dir();
-        let s = dir.join(format!("rce_cg_{has_fma}.s"));
-        let c = dir.join(format!("rce_cg_{has_fma}.c"));
-        let bin = dir.join(format!("rce_cg_{has_fma}"));
-        std::fs::write(&s, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
-        std::fs::write(&c, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
-        let ok = std::process::Command::new("clang")
-            .args([s.to_str().unwrap(), c.to_str().unwrap(), "-o", bin.to_str().unwrap()])
-            .output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { continue; } // assembler unavailable in this env; skip silently
-        let out = std::process::Command::new(bin.to_str().unwrap()).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10", "meaning preserved (fma={has_fma})");
+fn emitted_code_assembles_and_runs_meaning_preserved() {
+    // Our own compiler's output for the host ISA, run on real silicon (the system toolchain only
+    // links it; the compiler itself uses no LLVM). a*b+c with (2,3,4) = 10.
+    use competence_catalog::native::{host_arch, run_batch, NativeCase};
+    let Some(arch) = host_arch() else { return };
+    let cases: Vec<NativeCase> = [true, false]
+        .into_iter()
+        .map(|has_fma| NativeCase { asm: compile_src("a*b+c", &Target { arch, has_fma }).unwrap(), probes: vec![[2, 3, 4], [-3, 5, 7]] })
+        .collect();
+    for g in run_batch(arch, &cases).expect("native run") {
+        assert_eq!(g, vec![10, -8], "meaning preserved");
     }
 }

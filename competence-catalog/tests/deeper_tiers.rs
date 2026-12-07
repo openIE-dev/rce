@@ -124,31 +124,29 @@ fn transcendental_fragment_unbounded_equivalence() {
     assert_eq!(symbolically_equivalent("sin(a+b)", "sin(a+b)"), None);
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn sethi_ullman_meaning_on_silicon() {
-    use competence_catalog::assembler::assemble;
-    let dir = std::env::temp_dir();
-    let mut ran = 0;
-    for (i, s) in EXPRS.iter().enumerate() {
+    // Both schedules, run on the host CPU (ARM64 or x86-64) at two probes.
+    use competence_catalog::native::{host_arch, run_batch, NativeCase};
+    let Some(arch) = host_arch() else { return };
+    let t = Target { arch, has_fma: true };
+    let mut neg = Env::new();
+    neg.insert("a".into(), -3);
+    neg.insert("b".into(), 5);
+    neg.insert("c".into(), -2);
+    let mut cases = Vec::new();
+    let mut wants = Vec::new();
+    for s in EXPRS {
         let e = lift_expr(s).unwrap();
-        let want = eval_expr_env(&e, &probe()).unwrap();
-        let (asm, _) = compile_expr_stats(&e, &arm(), true).unwrap();
-        let bytes = assemble(&asm).unwrap();
-        assert!(!bytes.is_empty());
-        let sf = dir.join(format!("rce_su_{i}.s"));
-        let cf = dir.join(format!("rce_su_{i}.c"));
-        let bin = dir.join(format!("rce_su_{i}"));
-        std::fs::write(&sf, format!(".globl _rce\n_rce:\n{asm}\n")).unwrap();
-        std::fs::write(&cf, "#include <stdio.h>\nextern long rce(long,long,long);\nint main(){printf(\"%ld\\n\", rce(2,3,4));return 0;}\n").unwrap();
-        let ok = std::process::Command::new("clang")
-            .args([sf.to_str().unwrap(), cf.to_str().unwrap(), "-o", bin.to_str().unwrap()])
-            .output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { continue; }
-        let out = std::process::Command::new(&bin).output().unwrap();
-        let got: i128 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(-999);
-        assert_eq!(got, want, "su silicon: {s}");
-        ran += 1;
+        let want = vec![eval_expr_env(&e, &probe()).unwrap() as i32, eval_expr_env(&e, &neg).unwrap() as i32];
+        for su in [false, true] {
+            let (asm, _) = compile_expr_stats(&e, &t, su).unwrap();
+            cases.push(NativeCase { asm, probes: vec![[2, 3, 4], [-3, 5, -2]] });
+            wants.push((s, su, want.clone()));
+        }
     }
-    assert!(ran > 0, "expected clang on the dev host");
+    let got = run_batch(arch, &cases).expect("native run");
+    for ((s, su, want), g) in wants.into_iter().zip(got) {
+        assert_eq!(g, want, "su={su} silicon: {s}");
+    }
 }
