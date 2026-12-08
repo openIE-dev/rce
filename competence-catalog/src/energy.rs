@@ -600,13 +600,25 @@ impl EnergyMeter {
         self.evidence_class
     }
 
-    /// Microjoules drawn while running `f`, from cumulative counter or shunt integral delta.
+    /// Microjoules drawn while running `f`, from cumulative counter or shunt integral delta. `f` runs
+    /// whether or not the meter can be read.
     pub fn measure<F: FnOnce()>(&mut self, f: F) -> Result<u64, MeterError> {
-        let before = self.meter.sample()?;
+        let before = self.baseline();
         f();
-        let after = self.meter.sample()?;
-        let dj = (after.joules - before.joules).max(0.0);
-        Ok((dj * 1e6) as u64)
+        let joules = self.meter.sample()?.joules - before?.joules;
+        Ok((joules.max(0.0) * 1e6) as u64)
+    }
+
+    /// A sample to count from. Counters are updated now and then (IOReport's, several times a
+    /// second), so soon after the last reading one may not have moved yet: wait until it does.
+    fn baseline(&mut self) -> Result<Sample, MeterError> {
+        for _ in 0..6 {
+            match self.meter.sample() {
+                Err(MeterError::Stale(..)) => std::thread::sleep(Duration::from_millis(50)),
+                read => return read,
+            }
+        }
+        self.meter.sample()
     }
 
     /// Provenance-typed microjoule measurement (`TypedJoules`).
@@ -615,17 +627,67 @@ impl EnergyMeter {
         Ok(TypedJoules::new(self.evidence_class, uj, self.source()))
     }
 
-    /// Measure `n` repetitions of `f` and return the mean microjoules per act.
+    /// Measure `n` repetitions of `f` and return the mean microjoules per act. Like
+    /// [`EnergyMeter::measure`], this runs `f` whether or not the meter can be read.
     pub fn measure_mean<F: FnMut()>(&mut self, n: usize, mut f: F) -> Result<u64, MeterError> {
         if n == 0 {
             return Err(MeterError::Read("energy", "n must be positive".into()));
         }
-        let before = self.meter.sample()?;
-        for _ in 0..n {
-            f();
+        let total = self.measure(|| (0..n).for_each(|_| f()))?;
+        Ok((total as f64 / n as f64) as u64)
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+
+    /// A meter that answers from a list, then fails.
+    struct Scripted(std::vec::IntoIter<Option<f64>>);
+
+    impl Meter for Scripted {
+        fn source(&self) -> &'static str {
+            "scripted"
         }
-        let after = self.meter.sample()?;
-        let dj = (after.joules - before.joules).max(0.0);
-        Ok((dj * 1e6 / n as f64) as u64)
+        fn sample(&mut self) -> Result<Sample, MeterError> {
+            match self.0.next() {
+                Some(Some(joules)) => Ok(Sample { t_ns: 0, joules }),
+                Some(None) => Err(MeterError::Stale("scripted", "not yet".into())),
+                None => Err(MeterError::Read("scripted", "gone".into())),
+            }
+        }
+    }
+
+    fn meter(answers: &[Option<f64>]) -> EnergyMeter {
+        EnergyMeter {
+            meter: Box::new(Scripted(answers.to_vec().into_iter())),
+            evidence_class: EnergyEvidenceClass::ReportedCounter,
+        }
+    }
+
+    #[test]
+    fn counts_the_window() {
+        let mut runs = 0;
+        assert_eq!(meter(&[Some(1.0), Some(1.5)]).measure(|| runs += 1).unwrap(), 500_000);
+        let mean = meter(&[Some(1.0), Some(1.5)]).measure_mean(5, || runs += 1);
+        assert_eq!((mean.unwrap(), runs), (100_000, 6));
+    }
+
+    #[test]
+    fn waits_for_a_counter_that_has_not_moved_since_the_last_window() {
+        let mut runs = 0;
+        let uj = meter(&[None, None, Some(2.0), Some(2.25)]).measure(|| runs += 1);
+        assert_eq!((uj.unwrap(), runs), (250_000, 1));
+    }
+
+    #[test]
+    fn the_work_is_done_even_when_it_cannot_be_measured() {
+        for answers in [&[][..], &[Some(1.0)], &[Some(1.0), None], &[None; 9]] {
+            let mut runs = 0;
+            assert!(meter(answers).measure(|| runs += 1).is_err());
+            assert_eq!(runs, 1, "{answers:?}");
+            assert!(meter(answers).measure_mean(3, || runs += 1).is_err());
+            assert_eq!(runs, 4, "{answers:?}");
+        }
     }
 }
