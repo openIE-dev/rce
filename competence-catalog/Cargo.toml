@@ -7,14 +7,21 @@ description = "L5 competence substrate: a content-addressed, proof-admitted, jou
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-rcevc-core = { path = "../rce-vc/crates/rcevc-core" }
-rce-energy = { path = "../rce/compute/crates/rce-energy" }
-rce-spec-check = { path = "../rce/spec/checker" }
-ucb-core = { path = "../universal-coding-basis/crates/ucb-core" }
-ucb-crucible = { path = "../universal-coding-basis/crates/ucb-crucible" }
-ucb-sweep = { path = "../universal-coding-basis/crates/ucb-sweep" }
-ucb-kepler = { path = "../universal-coding-basis/crates/ucb-kepler" }
-ucb-omni = { path = "../universal-coding-basis/crates/ucb-omni" }
+# The libraries this crate builds on, pinned to commits of their own repositories. Until
+# 2026-12-09 these were folders beside this one (../rce-vc, ../rce, ../universal-coding-basis);
+# the commits hold exactly the sources those folders had.
+#   rcevc-core:              openIE-dev/rce-vc main, rce-vc 0.2.0
+#   rce-energy, rce-spec-check: openIE-dev/rce b8ee433e, the last commit of main to hold
+#                            spec/checker, compute and stdlib (38f8540d left only this directory)
+#   ucb-*:                   openIE-dev/universal-coding-basis v1.8.0
+rcevc-core = { git = "https://github.com/openIE-dev/rce-vc.git", rev = "d05887df90d81b7871929fdcf67bf670e0bc90d4" }
+rce-energy = { git = "https://github.com/openIE-dev/rce.git", rev = "b8ee433efe4307f4c4395863f379109ec031fefa" }
+rce-spec-check = { git = "https://github.com/openIE-dev/rce.git", rev = "b8ee433efe4307f4c4395863f379109ec031fefa" }
+ucb-core = { git = "https://github.com/openIE-dev/universal-coding-basis.git", rev = "37af56b2acd5f15dd7c175c98b152f3361c84393" }
+ucb-crucible = { git = "https://github.com/openIE-dev/universal-coding-basis.git", rev = "37af56b2acd5f15dd7c175c98b152f3361c84393" }
+ucb-sweep = { git = "https://github.com/openIE-dev/universal-coding-basis.git", rev = "37af56b2acd5f15dd7c175c98b152f3361c84393" }
+ucb-kepler = { git = "https://github.com/openIE-dev/universal-coding-basis.git", rev = "37af56b2acd5f15dd7c175c98b152f3361c84393" }
+ucb-omni = { git = "https://github.com/openIE-dev/universal-coding-basis.git", rev = "37af56b2acd5f15dd7c175c98b152f3361c84393" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
