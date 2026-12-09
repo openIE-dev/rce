@@ -106,6 +106,19 @@ pub mod workflow;
 pub mod worldmodel;
 pub mod nucleus_basis;
 
+/// Data files this crate carries in `data/`, for crates that build on it. A crate that takes
+/// this one as a git or registry dependency cannot reach them by a relative path; these are
+/// their bytes.
+pub mod bundled {
+    /// `data/stdlib-basis-index.json`: one entry per stdlib operation (operation, module, name,
+    /// shape, signature).
+    pub const STDLIB_BASIS_INDEX_JSON: &str = include_str!("../data/stdlib-basis-index.json");
+    /// `data/thor-ina3221-shunt-receipts.json`: energy receipts measured on the Jetson Thor's
+    /// INA3221 shunts (`evidence_class: measured_j`).
+    pub const THOR_INA3221_SHUNT_RECEIPTS_JSON: &str =
+        include_str!("../data/thor-ina3221-shunt-receipts.json");
+}
+
 use std::collections::BTreeMap;
 
 use rcevc_core::{
