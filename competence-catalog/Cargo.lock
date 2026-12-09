@@ -1278,6 +1278,7 @@ dependencies = [
 [[package]]
 name = "rce-emit-wasm"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "blake3",
  "rce-graph",
@@ -1288,6 +1289,7 @@ dependencies = [
 [[package]]
 name = "rce-energy"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "serde",
  "serde_json",
@@ -1297,6 +1299,7 @@ dependencies = [
 [[package]]
 name = "rce-fgm"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "blake3",
 ]
@@ -1304,6 +1307,7 @@ dependencies = [
 [[package]]
 name = "rce-format"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "blake3",
  "byteorder",
@@ -1318,6 +1322,7 @@ dependencies = [
 [[package]]
 name = "rce-graph"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "regex",
  "serde",
@@ -1328,6 +1333,7 @@ dependencies = [
 [[package]]
 name = "rce-ingest-gguf"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "bytemuck",
  "half",
@@ -1341,6 +1347,7 @@ dependencies = [
 [[package]]
 name = "rce-spec-check"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "libc",
  "rce-emit-wasm",
@@ -1368,6 +1375,7 @@ dependencies = [
 [[package]]
 name = "rce-vm-backend-cpu"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "bytemuck",
  "half",
@@ -1383,6 +1391,7 @@ dependencies = [
 [[package]]
 name = "rce-vm-core"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "rce-format",
  "serde",
@@ -1393,6 +1402,7 @@ dependencies = [
 [[package]]
 name = "rce-wasm-kernels"
 version = "0.1.0"
+source = "git+https://github.com/openIE-dev/rce.git?rev=b8ee433efe4307f4c4395863f379109ec031fefa#b8ee433efe4307f4c4395863f379109ec031fefa"
 dependencies = [
  "blake3",
  "rce-graph",
@@ -1403,7 +1413,8 @@ dependencies = [
 
 [[package]]
 name = "rcevc-core"
-version = "0.1.0"
+version = "0.2.0"
+source = "git+https://github.com/openIE-dev/rce-vc.git?rev=d05887df90d81b7871929fdcf67bf670e0bc90d4#d05887df90d81b7871929fdcf67bf670e0bc90d4"
 
 [[package]]
 name = "rcgen"
@@ -1996,6 +2007,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "ucb-core"
 version = "1.8.0"
+source = "git+https://github.com/openIE-dev/universal-coding-basis.git?rev=37af56b2acd5f15dd7c175c98b152f3361c84393#37af56b2acd5f15dd7c175c98b152f3361c84393"
 dependencies = [
  "blake3",
  "serde",
@@ -2005,6 +2017,7 @@ dependencies = [
 [[package]]
 name = "ucb-crucible"
 version = "1.8.0"
+source = "git+https://github.com/openIE-dev/universal-coding-basis.git?rev=37af56b2acd5f15dd7c175c98b152f3361c84393#37af56b2acd5f15dd7c175c98b152f3361c84393"
 dependencies = [
  "serde",
  "ucb-core",
@@ -2013,6 +2026,7 @@ dependencies = [
 [[package]]
 name = "ucb-kepler"
 version = "1.8.0"
+source = "git+https://github.com/openIE-dev/universal-coding-basis.git?rev=37af56b2acd5f15dd7c175c98b152f3361c84393#37af56b2acd5f15dd7c175c98b152f3361c84393"
 dependencies = [
  "blake3",
  "serde",
@@ -2021,6 +2035,7 @@ dependencies = [
 [[package]]
 name = "ucb-omni"
 version = "1.8.0"
+source = "git+https://github.com/openIE-dev/universal-coding-basis.git?rev=37af56b2acd5f15dd7c175c98b152f3361c84393#37af56b2acd5f15dd7c175c98b152f3361c84393"
 dependencies = [
  "blake3",
  "serde",
@@ -2029,6 +2044,7 @@ dependencies = [
 [[package]]
 name = "ucb-sweep"
 version = "1.8.0"
+source = "git+https://github.com/openIE-dev/universal-coding-basis.git?rev=37af56b2acd5f15dd7c175c98b152f3361c84393#37af56b2acd5f15dd7c175c98b152f3361c84393"
 dependencies = [
  "serde",
  "ucb-core",
