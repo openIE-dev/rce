@@ -13,14 +13,26 @@ use mls
 # official tree-validation.json and treekem.json vectors in
 # tests/treekem_rce.rs.
 
-# a QUIC-style varint length at p: [value, next position]
+# A length no input has. What claims it ends past its bytes, so nothing that
+# holds one is decoded.
+const BAD_LEN: i64 = 1 << 40
+
+# The byte at p, 0 past the end. Reading on past the end keeps the position
+# there, so a structure that is cut off ends past its bytes too.
+pub fn byte_at(b: &List[i64], p: usize) -> i64 = if p < b.len() then b[p] else 0
+
+# A vector length at p (RFC 9420 2.1.2): [value, next position]. The prefix 11,
+# and a length written in more bytes than it needs, are malformed (BAD_LEN).
 pub fn rd_v(b: List[i64], p: usize) -> List[i64]
-    let t = b[p] >> 6
+    let t = byte_at(&b, p) >> 6
+    let low = byte_at(&b, p) & 63
     if t == 0
-        return [b[p] & 63, (p + 1) as i64]
+        return [low, (p + 1) as i64]
     if t == 1
-        return [((b[p] & 63) << 8) | b[p + 1], (p + 2) as i64]
-    return [((b[p] & 63) << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3], (p + 4) as i64]
+        let two = (low << 8) | byte_at(&b, p + 1)
+        return [if two < 64 then BAD_LEN else two, (p + 2) as i64]
+    let four = (low << 24) | (byte_at(&b, p + 1) << 16) | (byte_at(&b, p + 2) << 8) | byte_at(&b, p + 3)
+    return [if t == 3 or four < 16384 then BAD_LEN else four, (p + 4) as i64]
 
 pub fn skip_v(b: List[i64], p: usize) -> usize
     let r = rd_v(copy(b), p)
@@ -38,7 +50,7 @@ pub fn leaf_end(b: List[i64], p0: usize) -> usize
     p = skip_v(copy(b), p)
     for _ in 0..5
         p = skip_v(copy(b), p)
-    let src = b[p]
+    let src = byte_at(&b, p)
     p += 1
     if src == 1
         p += 16

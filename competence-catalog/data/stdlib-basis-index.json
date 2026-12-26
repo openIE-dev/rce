@@ -7616,6 +7616,13 @@
     "signature": "pub fn parse_rfc3339(s: &text) -> i64 ! BadTime"
   },
   {
+    "operation": "treekem.byte_at",
+    "module": "treekem",
+    "name": "byte_at",
+    "shape": "(&List[i64],usize)->i64",
+    "signature": "pub fn byte_at(b: &List[i64], p: usize) -> i64 = if p < b.len() then b[p] else 0"
+  },
+  {
     "operation": "treekem.rd_v",
     "module": "treekem",
     "name": "rd_v",

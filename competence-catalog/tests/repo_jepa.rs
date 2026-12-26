@@ -160,7 +160,7 @@ fn stdlib_executor_tail_covers_kinds_unit_generics_and_effectful_fs_rng() {
         assert_eq!(
             covered,
             map.len() - 1,
-            "expected 1,279 / 1,280 unprivileged stdlib ops covered (only Cap[Entropy] refused)"
+            "expected every unprivileged stdlib op covered (only Cap[Entropy] refused)"
         );
 
         // Verify unprivileged bridge explicitly refuses Cap[Entropy]
@@ -175,7 +175,7 @@ fn stdlib_executor_tail_covers_kinds_unit_generics_and_effectful_fs_rng() {
             "expected explicit capability refusal, got {unauth:?}"
         );
 
-        // Verify explicit CapSandbox closes 1,280 / 1,280 (100.0%) of the stdlib basis!
+        // Verify explicit CapSandbox closes the whole stdlib basis!
         let sb = RuntimeBridge::new_inprocess_sandboxed();
         let auth_ok = sb
             .call_general(
@@ -196,6 +196,6 @@ fn stdlib_executor_tail_covers_kinds_unit_generics_and_effectful_fs_rng() {
             ),
         );
         let (sb_cap_cov, _, _) = sb.sweep_coverage(&cap_only);
-        assert_eq!(covered + sb_cap_cov, map.len(), "expected 100.0% (1,280/1,280) stdlib closure under CapSandbox");
+        assert_eq!(covered + sb_cap_cov, map.len(), "expected the whole stdlib covered under CapSandbox");
     }
 }

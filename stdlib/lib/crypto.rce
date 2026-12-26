@@ -220,7 +220,7 @@ pub fn unhex(h: text) -> List[i64]
     let cs = h.chars()
     var out: List[i64] = []
     var i: usize = 0
-    while i + 1 < cs.len() bound 4096
+    while i + 1 < cs.len() bound 1048576
         out.push(hexval(copy(cs[i])) * 16 + hexval(copy(cs[i + 1])))
         i += 2
     return out
@@ -597,8 +597,13 @@ pub fn ratchet_init_alice(sk: text, bob_spk: text, fresh: text) -> Ratchet
 pub fn ratchet_init_bob(sk: text, spk: text) -> Ratchet
     return Ratchet(dhs: copy(spk), dhs_pub: pubkey(spk), dhr: "", rk: sk, cks: "", ckr: "", ns: 0, nr: 0, pn: 0, skipped: {})
 
+# Bob cannot send before Alice's first message has arrived: he has no sending
+# chain yet. Then nothing is sealed and header and body are "" (a sealed body
+# is never empty: it holds a tag).
 pub fn ratchet_encrypt(r: Ratchet, pt: List[i64]) -> Sealed
     var s = r
+    if s.cks == ""
+        return Sealed(st: s, header: "", body: "")
     let mk = ck_msg(copy(s.cks))
     s.cks = ck_next(copy(s.cks))
     let header = copy(s.dhs_pub) + "." + s.pn.tostr() + "." + s.ns.tostr()
@@ -606,11 +611,23 @@ pub fn ratchet_encrypt(r: Ratchet, pt: List[i64]) -> Sealed
     s.ns = s.ns + 1
     return Sealed(st: s, header: header, body: body)
 
+# A message number as ratchet_encrypt writes it: 1 to 18 digits.
+fn is_count(t: &text) -> bool
+    for c in t.chars()
+        if c < "0" or c > "9"
+            return false
+    return t.len_bytes() > 0 and t.len_bytes() < 19
+
+# 32 bytes as lowercase hex.
+fn is_key(t: &text) -> bool = t.len_bytes() == 64 and tohex(unhex(copy(t))) == t
+
+# Open a message. One that is malformed, forged or already opened leaves the
+# state as it was: `st` is then `r`, `ok` is false and `plain` is empty.
 pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Opened
     var s = copy(r)
     let h = header.split(".")
-    if h.len() != 3
-        return Opened(st: s, ok: false, plain: [])
+    if h.len() != 3 or not (is_key(&h[0]) and is_count(&h[1]) and is_count(&h[2]))
+        return Opened(st: r, ok: false, plain: [])
     let dh = copy(h[0])
     let pn = copy(h[1]).toint()
     let n = copy(h[2]).toint()
@@ -619,11 +636,15 @@ pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Ope
         let mk0 = s.skipped.get(copy(sk_id)) catch ""
         let _ = s.skipped.remove(sk_id)
         let p0 = open(unhex(mk0), nonce12(n), tobytes(copy(header)), body)
-        return Opened(st: s, ok: p0.len() == 0 or p0[0] != -1, plain: p0)
+        # a forged message must not use up the key of the real one
+        if p0.len() > 0 and p0[0] == -1
+            return Opened(st: r, ok: false, plain: [])
+        return Opened(st: s, ok: true, plain: p0)
     if dh != s.dhr
         # skip the rest of the old receiving chain, then a DH ratchet step
         if s.ckr != ""
-            while s.nr < pn and s.nr < MAX_SKIP bound 64
+            let last = if pn < s.nr + MAX_SKIP then pn else s.nr + MAX_SKIP
+            while s.nr < last bound 64
                 s.skipped[copy(s.dhr) + "|" + s.nr.tostr()] = ck_msg(copy(s.ckr))
                 s.ckr = ck_next(copy(s.ckr))
                 s.nr = s.nr + 1
@@ -639,6 +660,10 @@ pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Ope
         let k2 = kdf_rk(copy(s.rk), x25519(copy(s.dhs), copy(dh)))
         s.rk = tohex(slice(copy(k2), 0, 32))
         s.cks = tohex(slice(k2, 32, 64))
+    # No receiving chain yet: the header names the key we started from, which is
+    # public, so only a forger can have sent this.
+    if s.ckr == ""
+        return Opened(st: r, ok: false, plain: [])
     while s.nr < n and n - s.nr <= MAX_SKIP bound 64
         s.skipped[copy(s.dhr) + "|" + s.nr.tostr()] = ck_msg(copy(s.ckr))
         s.ckr = ck_next(copy(s.ckr))

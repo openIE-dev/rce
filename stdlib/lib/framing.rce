@@ -12,7 +12,7 @@ use treekem
 # (the decoder returns []). walk_ok checks every other messages.json structure.
 # Vectors: messages.json, in tests/framing_rce.rs.
 
-fn u16at(b: List[i64], p: usize) -> i64 = (b[p] << 8) | b[p + 1]
+fn u16at(b: List[i64], p: usize) -> i64 = (treekem.byte_at(&b, p) << 8) | treekem.byte_at(&b, p + 1)
 
 fn kp_end(b: List[i64], p0: usize) -> usize
     var p = treekem.skip_v(copy(b), p0 + 4)
@@ -22,7 +22,7 @@ fn kp_end(b: List[i64], p0: usize) -> usize
 
 fn psk_id_end(b: List[i64], p0: usize) -> usize
     var p = p0 + 1
-    if b[p0] == 1
+    if treekem.byte_at(&b, p0) == 1
         p = treekem.skip_v(copy(b), p)
     else
         p = treekem.skip_v(copy(b), p + 1) + 8
@@ -53,24 +53,24 @@ pub fn commit_end(b: List[i64], p0: usize) -> usize
     let end = (v[0] + v[1]) as usize
     var p = v[1] as usize
     while p < end bound 4096
-        if b[p] == 1
+        if treekem.byte_at(&b, p) == 1
             p = proposal_end(copy(b), p + 1)
             if p == 0
                 return 0
         else
-            if b[p] == 2
+            if treekem.byte_at(&b, p) == 2
                 p = treekem.skip_v(copy(b), p + 1)
             else
                 return 0
     if p != end
         return 0
-    if b[p] == 0
+    if treekem.byte_at(&b, p) == 0
         return p + 1
-    if b[p] != 1
+    if treekem.byte_at(&b, p) != 1
         return 0
     return treekem.skip_v(copy(b), treekem.leaf_end(copy(b), p + 1))
 
-fn sender_end(b: List[i64], p: usize) -> usize = if b[p] == 1 or b[p] == 2 then p + 5 else p + 1
+fn sender_end(b: List[i64], p: usize) -> usize = if treekem.byte_at(&b, p) == 1 or treekem.byte_at(&b, p) == 2 then p + 5 else p + 1
 
 fn hx(b: List[i64], lo: usize, hi: usize) -> text = crypto.tohex(crypto.slice(b, lo, hi))
 
@@ -84,7 +84,7 @@ pub fn mls_decode(h: text) -> List[text]
     let n = b.len()
     if n < 4
         return []
-    if b[0] != 0 or b[1] != 1
+    if u16at(copy(b), 0) != 1
         return []
     let wf = u16at(copy(b), 2)
     let gid = crypto.tohex(treekem.get_v(copy(b), 4))
@@ -92,7 +92,7 @@ pub fn mls_decode(h: text) -> List[text]
     let ep = hx(copy(b), p, p + 8)
     p += 8
     if wf == 2
-        let ctext = b[p]
+        let ctext = treekem.byte_at(&b, p)
         let aad = crypto.tohex(treekem.get_v(copy(b), p + 1))
         p = treekem.skip_v(copy(b), p + 1)
         let esd = crypto.tohex(treekem.get_v(copy(b), p))
@@ -104,13 +104,13 @@ pub fn mls_decode(h: text) -> List[text]
         return ["02", gid, ep, crypto.tohex([ctext]), aad, esd, c]
     if wf != 1
         return []
-    let st = b[p]
+    let st = treekem.byte_at(&b, p)
     let se = sender_end(copy(b), p)
     let sender = hx(copy(b), p, se)
     p = se
     let aad = crypto.tohex(treekem.get_v(copy(b), p))
     p = treekem.skip_v(copy(b), p)
-    let ctext = b[p]
+    let ctext = treekem.byte_at(&b, p)
     p += 1
     var ce: usize = 0
     if ctext == 1
@@ -165,7 +165,7 @@ fn welcome_end(b: List[i64], p0: usize) -> usize = treekem.skip_v(copy(b), treek
 
 fn group_secrets_end(b: List[i64], p0: usize) -> usize
     var p = treekem.skip_v(copy(b), p0)
-    if b[p] == 1
+    if treekem.byte_at(&b, p) == 1
         p = treekem.skip_v(copy(b), p + 1)
     else
         p += 1
