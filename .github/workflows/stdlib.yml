@@ -40,6 +40,10 @@ jobs:
       - name: Run each library's checks
         working-directory: stdlib
         run: ONLY="${{ matrix.group }}" RCE="$GITHUB_WORKSPACE/spec/checker/target/release/rce" scripts/check.sh
+      - name: Run the crypto vectors and the constant-fuel probes
+        if: matrix.group == 'crypto col core'
+        working-directory: stdlib
+        run: RCE="$GITHUB_WORKSPACE/spec/checker/target/release/rce" scripts/ct_check.sh
       - name: Run the slow vector sets (nightly and on request)
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && matrix.group == 'crypto col core'
         working-directory: stdlib

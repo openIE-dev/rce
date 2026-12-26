@@ -5,7 +5,6 @@
 fn all_q(d: i64) -> bool
     var ok = true
     for x in 0..3329
-        let num = (x as i64 << d) + 1664
         let exact = ((x as i64 << d) * 2 + 3329) / 6658
         ok = ok and compress([x as i64], d) == [exact & ((1 << d) - 1)]
     return ok
