@@ -1,0 +1,4 @@
+# text_cps: the code points of a text, over all four lengths of UTF-8.
+fn cps_of(t: text) -> List[i64] = text_cps(&t)
+check cps_of("") == []
+check cps_of("a\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}") == [97, 127, 128, 2047, 2048, 65535, 65536, 1114111]

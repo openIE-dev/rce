@@ -1,0 +1,6 @@
+# The text of a checkpoint pair: the outside cursor, then the token.
+fn told(ext: text, height: i64, digest: text) -> text
+    let p = Pair(ext: ext, tok: Token(height: height, digest: digest))
+    return pair_text(&p)
+check told("0/16B3748", 12, "ab01") == "0/16B3748@12:ab01"
+check told("", 0, GENESIS) == "@0:" + GENESIS

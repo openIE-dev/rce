@@ -1,0 +1,11 @@
+# pipe_bytes: what was written and not yet read (Linux: 16 slots of 4096).
+fn levels() -> List[i64]
+    var p = pipe_new()
+    var o = [pipe_bytes(&p)]
+    for n in [100, 5000, 100000]
+        let _ = pipe_write(&mut p, n)
+        o.push(pipe_bytes(&p))
+    let _ = pipe_read(&mut p, 5000)
+    o.push(pipe_bytes(&p))
+    return o
+check levels() == [0, 100, 5100, 62444, 57444]

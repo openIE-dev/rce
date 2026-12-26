@@ -1,0 +1,5 @@
+# One entry of an environment block; the value may hold "=" itself.
+fn line_of(key: text, value: text) -> text
+    let v = Var(key: key, value: value)
+    return entry(&v)
+check [line_of("PATH", "/bin:/usr/bin"), line_of("OPTS", "a=b"), line_of("EMPTY", "")] == ["PATH=/bin:/usr/bin", "OPTS=a=b", "EMPTY="]

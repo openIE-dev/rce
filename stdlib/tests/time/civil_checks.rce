@@ -1,0 +1,10 @@
+# Dates to days since 1970-01-01 and back, against Python's datetime.
+fn day(y: i64, m: i64, d: i64) -> i64
+    let t = Date(year: y, month: m, day: d)
+    return date_to_days(&t)
+fn back(z: i64) -> List[i64]
+    let t = date_from_days(z)
+    return [t.year, t.month, t.day]
+check [day(1, 1, 1), day(1600, 2, 29), day(1900, 3, 1), day(1969, 12, 31), day(2400, 2, 29), day(9999, 12, 31)] == [-719162, -135081, -25508, -1, 157113, 2932896]
+check [back(z) for z in [-719162, -135081, -25508, -1, 157113, 2932896]] == [[1, 1, 1], [1600, 2, 29], [1900, 3, 1], [1969, 12, 31], [2400, 2, 29], [9999, 12, 31]]
+check [z for z in -800..800 if day(back(z)[0], back(z)[1], back(z)[2]) != z] == []

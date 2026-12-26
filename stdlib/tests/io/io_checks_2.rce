@@ -1,0 +1,13 @@
+# is_outstanding: a request is outstanding from its issue until it settles.
+const READ: text = "read"
+const WRITE: text = "write"
+fn held() -> List[bool]
+    var p = pending_new()
+    let a = issue(&mut p, &READ, &READ)
+    let b = issue(&mut p, &WRITE, &READ)
+    var o = [is_outstanding(&p, a), is_outstanding(&p, b), is_outstanding(&p, a + b + 1)]
+    let _ = settle(&mut p, &READ, a)
+    o.push(is_outstanding(&p, a))
+    o.push(is_outstanding(&p, b))
+    return o
+check held() == [true, true, false, false, true]

@@ -1,0 +1,8 @@
+# sum rounds once, after adding exactly (as math.fsum does); the least and the
+# greatest of no values are refused.
+fn total(xs: List[f64]) -> f64 = sum(&xs)
+fn least(xs: List[f64]) -> f64 = minimum(&xs) catch 42.0
+fn most(xs: List[f64]) -> f64 = maximum(&xs) catch 42.0
+check [total([]), total([0.1 for _ in 0..10]), total([1e100, 1.0, -1e100])] == [0.0, 1.0, 1.0]
+check [least([3.0, -2.5, 7.0]), most([3.0, -2.5, 7.0])] == [-2.5, 7.0]
+check [least([]), most([])] == [42.0, 42.0]

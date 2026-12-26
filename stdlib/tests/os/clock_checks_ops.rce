@@ -1,0 +1,24 @@
+# Durations and times compared, and a duration as Rust's {:?} shows it.
+fn whole(s: u64, n: i64) -> u64
+    let x = Dur(secs: s, nanos: n)
+    return as_secs(&x)
+fn zero(s: u64, n: i64) -> bool
+    let x = Dur(secs: s, nanos: n)
+    return is_zero(&x)
+fn shown(s: u64, n: i64) -> text
+    let x = Dur(secs: s, nanos: n)
+    return dur_debug(&x)
+fn same_dur(s: u64, n: i64, s2: u64, n2: i64) -> bool
+    let x = Dur(secs: s, nanos: n)
+    let y = Dur(secs: s2, nanos: n2)
+    return dur_eq(&x, &y)
+fn same_ts(s: i64, n: i64, s2: i64, n2: i64) -> bool
+    let x = Timespec(secs: s, nanos: n)
+    let y = Timespec(secs: s2, nanos: n2)
+    return ts_eq(&x, &y)
+check [whole(0, 999999999), whole(18446744073709551615, 0)] == [0, 18446744073709551615]
+check [zero(0, 0), zero(0, 1), zero(1, 0)] == [true, false, false]
+check [same_dur(1, 5, 1, 5), same_dur(1, 5, 1, 6), same_dur(1, 5, 2, 5)] == [true, false, false]
+check [same_ts(-1, 5, -1, 5), same_ts(-1, 5, 1, 5), same_ts(-1, 5, -1, 6)] == [true, false, false]
+check [shown(0, 0), shown(0, 1), shown(0, 1500), shown(0, 100000000)] == ["0ns", "1ns", "1.5µs", "100ms"]
+check [shown(1, 500000000), shown(2, 1), shown(18446744073709551615, 999999999)] == ["1.5s", "2.000000001s", "18446744073709551615.999999999s"]

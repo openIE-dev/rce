@@ -1,0 +1,37 @@
+# One view and one trace through every rule: an image with no name fails
+# WCAG 1.1.1. With a name it is undecided until a person has said that the
+# name serves the purpose of the image, and attested after.
+fn pic(name: text) -> View
+    var v = view.view_new("div", "")
+    let k = view.add_el(&mut v, 0, "img", "a")
+    view.set_attr(&mut v, k, "role", "img")
+    if name != ""
+        view.set_attr(&mut v, k, "aria-label", copy(name))
+    if name == "A red door"
+        view.set_attr(&mut v, 0, "attest-1.1.1", "Ada;2026-12-26")
+    return v
+fn verdicts(name: text) -> List[Verdict]
+    let v = pic(name)
+    return report_view(&v)
+fn short_of(name: text) -> List[Verdict]
+    let v = pic(name)
+    return unmet_view(&v)
+fn outcome_of(vs: List[Verdict], sc: text) -> text
+    for x in vs
+        if x.sc == sc
+            return copy(x.outcome)
+    return "absent"
+fn listed(vs: List[Verdict]) -> List[text] = vs.map(fn(x: Verdict) => x.sc + " " + x.outcome)
+fn unnamed(name: text) -> List[text]
+    let t = [Step(ev: "start", ms: 0, v: pic(name))]
+    let fs = findings(&t)
+    return [f.rule + " " + f.outcome + " " + f.at.tostr() for f in fs if f.rule == "text_alternative"]
+fn as_trace(name: text) -> List[text]
+    let t = [Step(ev: "start", ms: 0, v: pic(name))]
+    return listed(report(&t))
+check unnamed("") == ["text_alternative fails 1"]
+check unnamed("A door") == []
+check [outcome_of(verdicts(""), "1.1.1"), outcome_of(verdicts("A door"), "1.1.1"), outcome_of(verdicts("A red door"), "1.1.1")] == ["fails", "undecided", "attested"]
+check [outcome_of(short_of(""), "1.1.1"), outcome_of(short_of("A door"), "1.1.1"), outcome_of(short_of("A red door"), "1.1.1")] == ["fails", "undecided", "absent"]
+check listed(verdicts("")) == as_trace("")
+check listed(short_of("")) == [s for s in as_trace("") if s.endswith(" fails") or s.endswith(" undecided")]

@@ -1,0 +1,6 @@
+# content_id: the BLAKE3 hash of the canonical CBOR, in hex. The hashes are of
+# the bytes a1616101, 83f54018ff and f6, by the `blake3` package.
+fn id_of(c: enc.Cbor) -> text = content_id(&c)
+check id_of(enc.CMap(keys: [enc.CText(t: "a")], vals: [enc.CInt(v: 1)])) == "74a1c68dabb660207c842b9b7dd0953a6a8e8158bb397c5bd4ea9fceda0c4c96"
+check id_of(enc.CArr(items: [enc.CSimple(v: 21), enc.CBytes(b: []), enc.CInt(v: 255)])) == "2e62006871a2194bf5a511a975f6f0e92977ce71f2cb09b407450b6358458b42"
+check id_of(enc.CSimple(v: 22)) == "61a9bf10f0ffedc7dc77589ae2ab4ca80b006c806e6636e41b60410cd8f0bbc4"

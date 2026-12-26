@@ -1,0 +1,4 @@
+# int_parse_dec reads what Rust's i64::from_str reads, and refuses the rest.
+fn read_dec(t: text) -> i64 = int_parse_dec(&t) catch 77
+check [read_dec("0"), read_dec("+5"), read_dec("-0012"), read_dec("9223372036854775807"), read_dec("-9223372036854775808")] == [0, 5, -12, 9223372036854775807, -9223372036854775807 - 1]
+check [read_dec(copy(t)) for t in ["", "+", "-", " 5", "5 ", "1_000", "0x1f", "9223372036854775808", "-9223372036854775809", "\u{663}"]] == [77 for _ in 0..10]

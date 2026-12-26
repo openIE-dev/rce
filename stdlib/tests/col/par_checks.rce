@@ -1,0 +1,9 @@
+# The parallel loops of col.par: each turn writes its own place, so the answer
+# is that of the loop in order.
+fn twice_of(xs: List[i64]) -> List[i64] = par_map_double(&xs)
+fn both_of(xs: List[i64], ys: List[i64]) -> List[i64] = par_map_add(&xs, &ys)
+fn sum_of(xs: List[i64]) -> i64 = par_sum(&xs)
+check twice_of([3, -4, 0, 4611686018427387903]) == [6, -8, 0, 9223372036854775806]
+check both_of([1, 2, 3], [10, -20, 30]) == [11, -18, 33]
+check sum_of([]) == 0
+check sum_of([1, 2, 3, 4]) == 20

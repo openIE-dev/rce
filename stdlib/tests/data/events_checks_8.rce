@@ -1,0 +1,40 @@
+# CloudEvents made from attributes, and the structured and batch forms (HTTP
+# binding 1.0.2, 3.2 and 3.3; Kafka binding 1.0.2, 3.1 and 3.3).
+fn at_of(name: text, value: text) -> Attr = Attr(name: name, val: VStr(t: value))
+fn no_event() -> Event = Event(attrs: [], data: DNone)
+fn made(ats: List[Attr], data: Data) -> Event = make(&ats, data) catch no_event()
+fn needed(more: List[Attr]) -> List[Attr]
+    var ats = [at_of("type", "t.made"), at_of("id", "7"), at_of("source", "/s"), at_of("specversion", "1.0")]
+    for x in more
+        ats.push(copy(x))
+    return ats
+fn keyed() -> Event = made(needed([at_of("partitionkey", "k9")]), DText(t: "hi"))
+fn refused(ats: List[Attr]) -> bool = made(ats, DNone).attrs.len() == 0
+const J: text = "{\"data\":\"hi\",\"id\":\"7\",\"partitionkey\":\"k9\",\"source\":\"/s\",\"specversion\":\"1.0\",\"type\":\"t.made\"}"
+const J0: text = "{\"id\":\"7\",\"source\":\"/s\",\"specversion\":\"1.0\",\"type\":\"t.made\"}"
+fn body_text(b: Body) -> text
+    match b
+        BText(t) -> return copy(t)
+        BBytes(_) -> return "bytes"
+        BEmpty -> return ""
+fn shown(hs: List[Hdr], b: Body) -> text = ",".join(hs.map(fn(h: Hdr) => h.name + ": " + h.value)) + "|" + body_text(b)
+fn structured(x: Event) -> text
+    let m = to_http_structured(&x)
+    return shown(copy(m.headers), copy(m.body))
+fn batch(xs: List[Event]) -> text
+    let m = to_http_batch(&xs)
+    return shown(copy(m.headers), copy(m.body))
+fn record(x: Event, key: text) -> text
+    let r = to_kafka_structured(&x, &key)
+    return r.has_key.tostr() + "|" + r.key + "|" + shown(copy(r.headers), copy(r.body))
+check keyed().attrs.map(fn(x: Attr) => x.name) == ["id", "partitionkey", "source", "specversion", "type"]
+check structured(keyed()) == "content-type: application/cloudevents+json; charset=UTF-8|" + J
+check batch([keyed(), made(needed([]), DNone)]) == "content-type: application/cloudevents-batch+json; charset=UTF-8|[" + J + "," + J0 + "]"
+check batch([]) == "content-type: application/cloudevents-batch+json; charset=UTF-8|[]"
+check record(keyed(), "partitionkey") == "true|k9|content-type: application/cloudevents+json; charset=UTF-8|" + J
+check record(keyed(), "") == "false||content-type: application/cloudevents+json; charset=UTF-8|" + J
+check record(made(needed([]), DNone), "partitionkey") == "false||content-type: application/cloudevents+json; charset=UTF-8|" + J0
+# a required attribute missing, one given twice, a name that is not allowed
+check refused([at_of("id", "7"), at_of("source", "/s"), at_of("specversion", "1.0")])
+check refused(needed([at_of("id", "8")]))
+check refused(needed([at_of("Bad-Name", "x")]))

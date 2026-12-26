@@ -1,0 +1,26 @@
+# The operations of core.exact no other check file reaches. Shifts were worked
+# out with Python's integers, fractions with its `fractions`.
+fn num_of(s: text) -> Big = big_parse(s) catch big_zero()
+fn shifted(s: text, k: i64) -> text
+    let a = num_of(s)
+    return big_tostr(Big(neg: false, mag: mag_shr(&a.mag, k)))
+const A: text = "123456789012345678901234567890123456789"
+check shifted(A, 0) == A
+check shifted(A, 1) == "61728394506172839450617283945061728394"
+check shifted(A, 23) == "14717196108382425177244492517724"
+check shifted(A, 24) == "7358598054191212588622246258862"
+check shifted(A, 60) == "107081695084215790682"
+check shifted(A, 126) == "1"
+check shifted(A, 127) == "0"
+check shifted(A, 500) == "0"
+check big_is_zero(num_of("0")) and big_is_zero(big_sub(num_of(A), num_of(A)))
+check not big_is_zero(num_of("-1"))
+check big_eq(num_of("-7"), big_neg(num_of("7"))) and not big_eq(num_of("-7"), num_of("7"))
+check rat_tostr(rat_sub(rat_from_ints(7, 6), rat_from_ints(5, 4))) == "-1/12"
+check rat_tostr(rat_mul(rat_from_ints(-7, 6), rat_from_ints(3, 14))) == "-1/4"
+check rat_tostr(rat_mul(rat_from_ints(7, 6), rat_from_ints(6, 7))) == rat_tostr(rat_from_ints(1, 1))
+check [big_to_int(rat_floor(rat_from_ints(x, 2))) for x in -3..4] == [-2, -1, -1, 0, 0, 1, 1]
+fn dec_of(s: text) -> Dec = dec_parse(s) catch Dec(coef: big_zero(), exp: 0)
+check dec_cmp(dec_of("1.10"), dec_of("1.1")) == 0
+check dec_cmp(dec_of("-0.2"), dec_of("-0.19")) == -1
+check dec_cmp(dec_of("100"), dec_of("99.999")) == 1
