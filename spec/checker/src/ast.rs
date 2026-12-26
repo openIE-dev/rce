@@ -15,6 +15,39 @@ pub enum Ty {
     Region(Box<Ty>, String),
 }
 
+impl Ty {
+    /// This type with every plain name that `new` answers for replaced, all at once.
+    pub fn renamed(&self, new: &dyn Fn(&str) -> Option<Ty>) -> Ty {
+        let one = |x: &Ty| Box::new(x.renamed(new));
+        let all = |xs: &[Ty]| xs.iter().map(|x| x.renamed(new)).collect();
+        match self {
+            Ty::Path(p, a) => match p.as_slice() {
+                [n] if a.is_empty() => new(n).unwrap_or_else(|| self.clone()),
+                _ => Ty::Path(p.clone(), all(a)),
+            },
+            Ty::Unit => Ty::Unit,
+            Ty::Tuple(xs) => Ty::Tuple(all(xs)),
+            Ty::Slice(x) => Ty::Slice(one(x)),
+            Ty::Array(x, n) => Ty::Array(one(x), n.clone()),
+            Ty::Chan(x) => Ty::Chan(one(x)),
+            Ty::Iter(x) => Ty::Iter(one(x)),
+            Ty::Fn(xs, r) => Ty::Fn(all(xs), one(r)),
+            Ty::Ref(m, x) => Ty::Ref(*m, one(x)),
+            Ty::Opt(x) => Ty::Opt(one(x)),
+            Ty::Union(x, y) => Ty::Union(one(x), one(y)),
+            Ty::Region(x, r) => Ty::Region(one(x), r.clone()),
+        }
+    }
+
+    /// The type an alias names (5.1): this one, with `args` for its parameters.
+    pub fn with_args(&self, generics: &[GParam], args: &[Ty]) -> Ty {
+        if generics.is_empty() {
+            return self.clone();
+        }
+        self.renamed(&|n| generics.iter().zip(args).find(|(g, _)| g.name == n).map(|(_, a)| a.clone()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Arg {
     pub label: Option<String>,

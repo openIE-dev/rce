@@ -793,6 +793,9 @@ than a call to a function with no body, in the reference evaluator and every run
 | self-recursion needs one fixed shrinking position, or layers (6.7, W-REC-1) | erratum, and extension for layers | 6.7 has said since draft 0.4 that the value at one position i shrinks along any chain of calls, and T2 that every run ends; the checker took a different position per call, which admitted functions that never return. Requiring change in them makes the checker meet the text. Every function the text admitted is admitted by one layer, and layers admit only programs that required change before, so no program the text admitted changes meaning |
 | a parameter typed by an alias of a channel type makes a task function (5.1, 5.2) | erratum | the type grammar of 5.1 has no nominal alias, so `type A = chan τ` already named the channel type; the checker tested the written type, not the type it names, and reported that such functions required change (W-SPAWN-1 or W-EFF-1). Only programs that required change before are admitted |
 | declared recursion bounds `fn … bound n` (6.7, W-REC-1) | extension | `bound` after a signature was W-SYN-1, and a cycle it admits was W-REC-1, so only programs that required change before are admitted; no valid program changes meaning |
+| a type that holds itself is Move; an `f32` component is Copy (5.5) | erratum | 5.5 already asks a Copy type for a fixed size and lists f32; the checker overflowed its stack on such a type with only number parts, and took a struct with an f32 field for Move |
+| an alias that leads back to itself requires change (5.1, W-TY-1) | erratum | 5.1 makes an alias the type it names, and such an alias names none; the checker overflowed its stack where one was used and admitted it where none was, so no program that ran changes meaning |
+| an alias has its parameters substituted, and every type takes the arguments it declares (5.1, W-TY-1, W-NAME-1) | erratum | 5.1 already substitutes the parameters; the checker reported them as unknown types, ignored arguments given to an alias or a kind that takes none, and passed an alias of an unknown type that nothing used |
 | est_j receipts | outside programs | measurement records outside the language (C.5: est_j is separate from budgets) |
 | `i64.MIN % -1` traps; `toint` traps outside i64 (6.3 N2) | erratum | N2 already defined both; the reference and runtimes returned 0 and an out-of-range i64 |
 | canonical float text in `tostr` and display (6.3 N3) | erratum | N3 already defined it (`1e+300`, `1.5e-7`, `-0` is `0`); the implementations printed Rust's long decimal form |
@@ -832,4 +835,4 @@ defined for it beyond the costs F.10 names.
 
 **Read receipt.** How many concurrency words does C.1 add to the keywords of 2.4? (a number)
 
-<!-- body-sha256: cbf255393d0ebb75e6883a0dcba027fa9680e9a25235d3cffa785e9b1bfb27d9 -->
+<!-- body-sha256: 1300072973751089f9505e3ec4acea54c7e0562294f811003799070a84fb5578 -->

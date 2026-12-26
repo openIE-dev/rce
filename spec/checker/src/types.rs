@@ -202,7 +202,19 @@ impl Subst {
                                 return false;
                             }
                             match self.listlit[j].clone() {
-                                Some((f, m)) => m == n && self.unify(&e, &f),
+                                Some((f, m)) if m == n => self.unify(&e, &f),
+                                // literals of two lengths share no array type: both are lists
+                                Some((f, _)) => {
+                                    if !self.unify(&e, &f) {
+                                        return false;
+                                    }
+                                    let list = T::List(Box::new(e));
+                                    self.listlit[i] = None;
+                                    self.listlit[j] = None;
+                                    self.v[i] = Some(list.clone());
+                                    self.v[j] = Some(list);
+                                    return true;
+                                }
                                 None => {
                                     self.listlit[j] = Some((e, n));
                                     true
@@ -223,6 +235,10 @@ impl Subst {
                         T::Int(_) => {}
                         T::Var(j) => {
                             let j = *j;
+                            // a list literal is not an integer
+                            if self.listlit[j].is_some() {
+                                return false;
+                            }
                             self.intlit[j] = true;
                         }
                         _ => return false,

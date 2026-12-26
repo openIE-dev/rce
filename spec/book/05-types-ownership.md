@@ -67,6 +67,11 @@ over structs, kinds, actors and states. So a parameter `c: A` with
 function (5.2), and a value of type A is accepted wherever τ is and the
 reverse. Example: with `type Pipe = chan (u64, text)`, `fn feed(p: Pipe,
 n: u64)` may send on p and be spawned (`spec/checker/tests/alias.rs`).
+An alias that leads back to itself, directly (`type A = A`, `type A = List[A]`)
+or through other aliases, names no type and requires change (W-TY-1). An
+alias, a struct and a kind each take one type argument for every type
+parameter they declare (W-TY-1), and the type an alias names must be known
+where the alias is declared (W-NAME-1).
 
 **Refined types (extension, all versions).** `type R = τ where p`
 declares R as the values of τ that satisfy the predicate p, in which
@@ -248,6 +253,11 @@ Move   : text, List, Map, Set, Box, options/tuples/structs/kinds containing a Mo
 Borrow : &τ, &mut τ, [τ] (slices exist only borrowed).
 ```
 
+A struct or kind that holds itself, directly or through others, has no fixed
+size, so it is Move even when its other parts are all numbers: with
+`kind Tree`, `Leaf(v: i64)` and `Fork(left: Tree, right: Tree)`, a `Tree` is
+moved by use (`spec/checker/tests/copy_types.rs`).
+
 Rules:
 
 ```
@@ -326,4 +336,4 @@ sound and is excluded (F.2).
 
 **Read receipt.** What is the name of the example kind used to illustrate error sets?
 
-<!-- body-sha256: 857c1b43e187f03f4ad2efc72660d85d8627a71a67ebec9aa7f63636561fdb14 -->
+<!-- body-sha256: 6688776c5b50fe68b8027f4a83e01ee39109ebc9d5cb6bdcf1ab35c0c934ba83 -->

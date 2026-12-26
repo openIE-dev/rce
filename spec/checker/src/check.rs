@@ -88,6 +88,8 @@ pub struct Checker {
     lits: Vec<(T, i128, usize)>,
     pub externs: HashMap<String, (String, usize)>,
     pub linear: HashSet<String>,
+    /// Aliases that lead back to themselves (5.1).
+    endless: HashSet<String>,
     /// Every local binding the checker declared: (name, line, type). The
     /// language server reads it for hover and go-to-definition (10.7).
     pub decls: Vec<(String, usize, T)>,
@@ -155,6 +157,29 @@ fn ty_mentions_chan(t: &Ty, al: &HashMap<String, Ty>) -> bool {
     go(t, al, 0)
 }
 
+/// The names of the types written in `t`.
+fn ty_names(t: &Ty, out: &mut Vec<String>) {
+    match t {
+        Ty::Path(p, a) => {
+            if let [n] = p.as_slice() {
+                out.push(n.clone());
+            }
+            a.iter().for_each(|x| ty_names(x, out));
+        }
+        Ty::Unit => {}
+        Ty::Tuple(v) => v.iter().for_each(|x| ty_names(x, out)),
+        Ty::Slice(x) | Ty::Array(x, _) | Ty::Chan(x) | Ty::Iter(x) | Ty::Ref(_, x) | Ty::Opt(x) | Ty::Region(x, _) => ty_names(x, out),
+        Ty::Fn(a, r) => {
+            a.iter().for_each(|x| ty_names(x, out));
+            ty_names(r, out);
+        }
+        Ty::Union(a, b) => {
+            ty_names(a, out);
+            ty_names(b, out);
+        }
+    }
+}
+
 impl Default for Checker {
     fn default() -> Self {
         Self::new()
@@ -188,6 +213,7 @@ impl Checker {
             tailpos: false,
             lits: vec![],
             linear: HashSet::new(),
+            endless: HashSet::new(),
             decls: vec![],
             device: 0,
             iter_elem: None,
@@ -210,6 +236,39 @@ impl Checker {
     pub(crate) fn e(&mut self, s: String) {
         if !self.errs.contains(&s) {
             self.errs.push(s);
+        }
+    }
+
+    /// The aliases of this module that lead back to themselves name no type
+    /// (5.1): each requires change, and `lower` follows none of them.
+    fn endless_aliases(&mut self, m: &Module) {
+        let al = self.alias_types();
+        let next: HashMap<&String, Vec<String>> = al
+            .iter()
+            .map(|(n, t)| {
+                let mut names = vec![];
+                ty_names(t, &mut names);
+                names.retain(|x| al.contains_key(x));
+                (n, names)
+            })
+            .collect();
+        for (n, first) in &next {
+            let (mut todo, mut seen) = (first.clone(), HashSet::new());
+            while let Some(x) = todo.pop() {
+                if seen.insert(x.clone()) {
+                    todo.extend(next[&x].iter().cloned());
+                }
+            }
+            if seen.contains(*n) {
+                self.endless.insert((*n).clone());
+            }
+        }
+        for it in &m.items {
+            if let Item::TypeAlias { name, line, .. } = it
+                && self.endless.contains(name)
+            {
+                self.e(d(*line, "W-TY-1", format!("the alias `{name}` leads back to itself, so it names no type")));
+            }
         }
     }
 
@@ -484,6 +543,7 @@ impl Checker {
                 _ => {}
             }
         }
+        self.endless_aliases(m);
         self.item_names = seen.keys().cloned().collect();
         for it in &m.items {
             self.check_decl_types(it);
@@ -637,6 +697,11 @@ impl Checker {
                 for (_, p) in variants {
                     self.data_fields(p, *line, "variant payload", false);
                 }
+                self.gbounds.clear();
+            }
+            Item::TypeAlias { ty, line, generics, .. } => {
+                self.gbounds = generics.iter().map(|g| (g.name.clone(), vec![])).collect();
+                self.lower(ty, *line);
                 self.gbounds.clear();
             }
             _ => {}
@@ -839,7 +904,15 @@ impl Checker {
                     }
                     _ if self.gbounds.contains_key(n) => T::Param(n.into()),
                     _ => match self.types.get(n).cloned() {
-                        Some(TyDef::Alias { ty, .. }) => self.lower(&ty, line),
+                        Some(TyDef::Alias { .. }) if self.endless.contains(n) => T::Never,
+                        Some(TyDef::Alias { ty, generics }) => {
+                            want(self, generics.len());
+                            self.lower(&ty.with_args(&generics, args), line)
+                        }
+                        Some(TyDef::Struct { generics, .. } | TyDef::Kind { generics, .. }) => {
+                            want(self, generics.len());
+                            T::Named(n.into(), largs.clone())
+                        }
                         Some(TyDef::Trait { .. }) => {
                             self.e(d(line, "W-TY-1", format!("trait `{n}` used as a type")));
                             T::Never
@@ -954,45 +1027,54 @@ impl Checker {
             T::Array(a, _) | T::Opt(a) | T::Region(a, _) => self.is_copy(&a),
             T::Named(n, args) => match self.types.get(&n) {
                 Some(TyDef::Actor { .. }) => true,
-                Some(TyDef::Struct { fields, .. }) if args.is_empty() => {
-                    fields.iter().all(|f| self.ty_copy_syntactic(&f.ty))
-                }
-                Some(TyDef::Kind { variants, .. }) if args.is_empty() => variants
-                    .iter()
-                    .all(|(_, p)| p.iter().all(|(_, t)| self.ty_copy_syntactic(t))),
-                Some(TyDef::Event { payload }) | Some(TyDef::Error { payload }) => {
-                    payload.iter().all(|(_, t)| self.ty_copy_syntactic(t))
-                }
-                _ => false,
+                Some(TyDef::Struct { .. } | TyDef::Kind { .. }) if !args.is_empty() => false,
+                Some(TyDef::Alias { .. }) => false,
+                _ => self.def_copy_syntactic(&n, &mut vec![]),
             },
             _ => false,
         }
     }
-    fn ty_copy_syntactic(&self, t: &Ty) -> bool {
+    /// Whether all parts of the type named `n` are Copy. `inside` holds the
+    /// types the walk is in: one that holds itself, directly or through
+    /// others, has no fixed size and so is not Copy (5.5).
+    fn def_copy_syntactic(&self, n: &str, inside: &mut Vec<String>) -> bool {
+        if inside.iter().any(|x| x == n) {
+            return false;
+        }
+        inside.push(n.to_string());
+        let copy = match self.types.get(n) {
+            Some(TyDef::Struct { fields, .. }) => fields.iter().all(|f| self.ty_copy_syntactic(&f.ty, inside)),
+            Some(TyDef::Kind { variants, .. }) => {
+                variants.iter().all(|(_, p)| p.iter().all(|(_, t)| self.ty_copy_syntactic(t, inside)))
+            }
+            Some(TyDef::Event { payload } | TyDef::Error { payload }) => {
+                payload.iter().all(|(_, t)| self.ty_copy_syntactic(t, inside))
+            }
+            Some(TyDef::Alias { ty, .. }) => self.ty_copy_syntactic(ty, inside),
+            Some(TyDef::Actor { .. }) => true,
+            _ => false,
+        };
+        inside.pop();
+        copy
+    }
+    fn ty_copy_syntactic(&self, t: &Ty, inside: &mut Vec<String>) -> bool {
         match t {
             Ty::Path(p, a) if p.len() == 1 => {
                 let n = p[0].as_str();
-                if INTS.contains(&n) || n == "bool" || n == "f64" {
+                if INTS.contains(&n) || n == "bool" || n == "f64" || n == "f32" {
                     return true;
                 }
                 if ["text", "List", "Map", "Set", "Box"].contains(&n) || !a.is_empty() {
                     return false;
                 }
                 match self.types.get(n) {
-                    Some(TyDef::Struct { fields, .. }) => {
-                        fields.iter().all(|f| self.ty_copy_syntactic(&f.ty))
-                    }
-                    Some(TyDef::Kind { variants, .. }) => variants
-                        .iter()
-                        .all(|(_, p)| p.iter().all(|(_, t)| self.ty_copy_syntactic(t))),
-                    Some(TyDef::Alias { ty, .. }) => self.ty_copy_syntactic(ty),
-                    Some(TyDef::Actor { .. }) => true,
-                    _ => false,
+                    Some(TyDef::Event { .. } | TyDef::Error { .. }) => false,
+                    _ => self.def_copy_syntactic(n, inside),
                 }
             }
             Ty::Unit | Ty::Chan(_) | Ty::Fn(..) => true,
-            Ty::Tuple(v) => v.iter().all(|x| self.ty_copy_syntactic(x)),
-            Ty::Array(x, _) | Ty::Opt(x) => self.ty_copy_syntactic(x),
+            Ty::Tuple(v) => v.iter().all(|x| self.ty_copy_syntactic(x, inside)),
+            Ty::Array(x, _) | Ty::Opt(x) => self.ty_copy_syntactic(x, inside),
             _ => false,
         }
     }
@@ -5758,21 +5840,7 @@ fn acyclic(g: &[BTreeSet<usize>]) -> bool {
 /// the implementing type: the same receiver, the same parameter types in
 /// order (names may differ) and the same result type.
 fn sig_matches(imp: &FnSig, tr: &FnSig, self_ty: &Ty) -> bool {
-    fn subst(t: &Ty, s: &Ty) -> Ty {
-        match t {
-            Ty::Path(p, a) if p.len() == 1 && p[0] == "Self" && a.is_empty() => s.clone(),
-            Ty::Path(p, a) => Ty::Path(p.clone(), a.iter().map(|x| subst(x, s)).collect()),
-            Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| subst(x, s)).collect()),
-            Ty::Slice(x) => Ty::Slice(Box::new(subst(x, s))),
-            Ty::Chan(x) => Ty::Chan(Box::new(subst(x, s))),
-            Ty::Iter(x) => Ty::Iter(Box::new(subst(x, s))),
-            Ty::Opt(x) => Ty::Opt(Box::new(subst(x, s))),
-            Ty::Ref(m, x) => Ty::Ref(*m, Box::new(subst(x, s))),
-            Ty::Fn(xs, r) => Ty::Fn(xs.iter().map(|x| subst(x, s)).collect(), Box::new(subst(r, s))),
-            Ty::Union(a, b) => Ty::Union(Box::new(subst(a, s)), Box::new(subst(b, s))),
-            o => o.clone(),
-        }
-    }
+    let subst = |t: &Ty, s: &Ty| t.renamed(&|n| (n == "Self").then(|| s.clone()));
     let ret = |r: &Option<Ty>| match r {
         None => Ty::Unit,
         Some(t) => subst(t, self_ty),

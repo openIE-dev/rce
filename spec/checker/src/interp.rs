@@ -543,11 +543,11 @@ impl<'a> Interp<'a> {
                 _ => {}
             }
         }
-        if let Ty::Path(p, _) = t
+        if let Ty::Path(p, a) = t
             && p.len() == 1
-            && let Some(Item::TypeAlias { ty, .. }) = self.types.get(&p[0])
+            && let Some(Item::TypeAlias { ty, generics, .. }) = self.types.get(&p[0])
         {
-            return self.alias(ty);
+            return self.alias(&ty.with_args(generics, a));
         }
         t.clone()
     }

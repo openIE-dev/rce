@@ -10,7 +10,7 @@ an agent proves it read them by following `READ-PROTOCOL.md`.
 | `02-lexical.md` | `95ca24c86bef9bf604a6d38f5c4fb6c263cac070bbd3c9d0a7bb88b47dc9c08b` | Which code point is the horizontal tab, as written in this section? |
 | `03-syntax.md` | `310b9dcdde1089d3f6c550f8bb7c5fe29e8e631d6897e12e614f3a7359b48450` | Which numbered resolution rule in 3.11 covers `send`? (for example R1) |
 | `04-programs.md` | `b3b7015d34a76f1338720bd84070b978e43da537c795e53a8594f10c8bd9a47a` | What is the outermost scope called? (one word) |
-| `05-types-ownership.md` | `857c1b43e187f03f4ad2efc72660d85d8627a71a67ebec9aa7f63636561fdb14` | What is the name of the example kind used to illustrate error sets? |
+| `05-types-ownership.md` | `6688776c5b50fe68b8027f4a83e01ee39109ebc9d5cb6bdcf1ab35c0c934ba83` | What is the name of the example kind used to illustrate error sets? |
 | `06-regions-effects-extensions.md` | `7373242d19488234fe6a9c6ff8969ebdc543c84917ecece876b8fcd7026cfbfb` | What kind of channel does a capacity of 0 give? (one word) |
 | `07-form-evaluation.md` | `94b2b681e25dff8783d24e1b5ea37a0a8d10998a68d39ff39aebc1ca5035966c` | Which JavaScript function is named for rounding to binary32? |
 | `08-steps-loops-concurrency.md` | `001390114b17e3b711db808f185e9de73e1b7c5167abcbc1bcded716e76a669e` | Name-free hashing uses indices named after which logician? (two words) |
@@ -19,11 +19,11 @@ an agent proves it read them by following `READ-PROTOCOL.md`.
 | `11-decisions.md` | `ebbf77ef787a4497ed66e4fca238dfc4accd3e99a178ee78c8831a08bb730045` | The decisions list says it decides gaps in which file? |
 | `12-tooling.md` | `e6cb9e296bf32ce043bafbcd788bac712661c2cd1d6178b3fe8941ffbac74adc` | Which JSON-RPC error code does the language server return for a request it does not know? (a number) |
 | `13-references.md` | `ed1215a6287919d452ba2ff9b15b321bde445a7a3cd139470c48db7d43fbe913` | Who wrote "Communicating Sequential Processes"? (surname) |
-| `14-draft06-concurrency.md` | `cbf255393d0ebb75e6883a0dcba027fa9680e9a25235d3cffa785e9b1bfb27d9` | How many concurrency words does C.1 add to the keywords of 2.4? (a number) |
+| `14-draft06-concurrency.md` | `1300072973751089f9505e3ec4acea54c7e0562294f811003799070a84fb5578` | How many concurrency words does C.1 add to the keywords of 2.4? (a number) |
 | `15-handler-spec-profile.md` | `48aed4d99eb890061d3cace6040ef14cb1efa82855e75d7ffdbdf346fb7d27e5` | Which compiled node id does `deliverable D1` become? (for example role_R1) |
 | `16-host-contract.md` | `b0e1e03eae1c13162da0184c173fa81d1510c95dd9c684ade2fd225a2dcda84a` | Which fcntl command is the append barrier on macOS? (for example F_SETFL) |
 | `17-draft09.md` | `c27e706210376d17948c166a34a4756ca035a91227d5d415ceb87bc29a2073ce` | How many words does F, "Reserved words", add to the reserved list of 2.4? (a number) |
 
 The single-file spec `spec/RCE-SPEC.md` is generated from these files.
 
-<!-- body-sha256: 2e66c7550df4697a96f0523143be7f308d5632a1729b8633b27da47e7e055331 -->
+<!-- body-sha256: 4b4b5230628f1bc0e2c9e642a0b6c955dd601e310680d0ad694ad3b7f883be6b -->

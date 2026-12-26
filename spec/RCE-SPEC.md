@@ -797,6 +797,11 @@ over structs, kinds, actors and states. So a parameter `c: A` with
 function (5.2), and a value of type A is accepted wherever τ is and the
 reverse. Example: with `type Pipe = chan (u64, text)`, `fn feed(p: Pipe,
 n: u64)` may send on p and be spawned (`spec/checker/tests/alias.rs`).
+An alias that leads back to itself, directly (`type A = A`, `type A = List[A]`)
+or through other aliases, names no type and requires change (W-TY-1). An
+alias, a struct and a kind each take one type argument for every type
+parameter they declare (W-TY-1), and the type an alias names must be known
+where the alias is declared (W-NAME-1).
 
 **Refined types (extension, all versions).** `type R = τ where p`
 declares R as the values of τ that satisfy the predicate p, in which
@@ -977,6 +982,11 @@ Copy   : bool, integers, f32, f64, (), chan τ, actor handles, fn values,
 Move   : text, List, Map, Set, Box, options/tuples/structs/kinds containing a Move component.
 Borrow : &τ, &mut τ, [τ] (slices exist only borrowed).
 ```
+
+A struct or kind that holds itself, directly or through others, has no fixed
+size, so it is Move even when its other parts are all numbers: with
+`kind Tree`, `Leaf(v: i64)` and `Fork(left: Tree, right: Tree)`, a `Tree` is
+moved by use (`spec/checker/tests/copy_types.rs`).
 
 Rules:
 
@@ -6257,6 +6267,9 @@ than a call to a function with no body, in the reference evaluator and every run
 | self-recursion needs one fixed shrinking position, or layers (6.7, W-REC-1) | erratum, and extension for layers | 6.7 has said since draft 0.4 that the value at one position i shrinks along any chain of calls, and T2 that every run ends; the checker took a different position per call, which admitted functions that never return. Requiring change in them makes the checker meet the text. Every function the text admitted is admitted by one layer, and layers admit only programs that required change before, so no program the text admitted changes meaning |
 | a parameter typed by an alias of a channel type makes a task function (5.1, 5.2) | erratum | the type grammar of 5.1 has no nominal alias, so `type A = chan τ` already named the channel type; the checker tested the written type, not the type it names, and reported that such functions required change (W-SPAWN-1 or W-EFF-1). Only programs that required change before are admitted |
 | declared recursion bounds `fn … bound n` (6.7, W-REC-1) | extension | `bound` after a signature was W-SYN-1, and a cycle it admits was W-REC-1, so only programs that required change before are admitted; no valid program changes meaning |
+| a type that holds itself is Move; an `f32` component is Copy (5.5) | erratum | 5.5 already asks a Copy type for a fixed size and lists f32; the checker overflowed its stack on such a type with only number parts, and took a struct with an f32 field for Move |
+| an alias that leads back to itself requires change (5.1, W-TY-1) | erratum | 5.1 makes an alias the type it names, and such an alias names none; the checker overflowed its stack where one was used and admitted it where none was, so no program that ran changes meaning |
+| an alias has its parameters substituted, and every type takes the arguments it declares (5.1, W-TY-1, W-NAME-1) | erratum | 5.1 already substitutes the parameters; the checker reported them as unknown types, ignored arguments given to an alias or a kind that takes none, and passed an alias of an unknown type that nothing used |
 | est_j receipts | outside programs | measurement records outside the language (C.5: est_j is separate from budgets) |
 | `i64.MIN % -1` traps; `toint` traps outside i64 (6.3 N2) | erratum | N2 already defined both; the reference and runtimes returned 0 and an out-of-range i64 |
 | canonical float text in `tostr` and display (6.3 N3) | erratum | N3 already defined it (`1e+300`, `1.5e-7`, `-0` is `0`); the implementations printed Rust's long decimal form |
