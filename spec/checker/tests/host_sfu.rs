@@ -43,8 +43,9 @@ fn sfu_forwards_frames_to_subscribers_and_replays() {
     let d1 = "11".repeat(32);
     let d2 = "22".repeat(32);
     for (q, d) in [(1, &d1), (2, &d2)] {
-        hc.admit(&peer, &format!(r#"Send(peer: "{s}", body: "frame\u{{1f}}r\u{{1f}}video\u{{1f}}{q}\u{{1f}}{d}\u{{1f}}e2ee:ab{q}")"#)).unwrap();
+        hc.admit(&peer, &format!(r#"Send(peer: "{s}", body: "frame\u{{1f}}r\u{{1f}}video\u{{1f}}{q}\u{{1f}}{d}\u{{1f}}e2ee:ab{q}\ttail")"#)).unwrap();
     }
+    // (the payload holds a tab, which also parts the fields of a received line)
     // a stale frame (seq 1 again) is dropped by the SFU
     hc.admit(&peer, &format!(r#"Send(peer: "{s}", body: "frame\u{{1f}}r\u{{1f}}video\u{{1f}}1\u{{1f}}{d1}\u{{1f}}e2ee:old")"#)).unwrap();
     assert!(poll_until(&mut hs, &sfu, &|x| x.contains("stale\", Int(1")), "{:?}", hs.state());
@@ -53,7 +54,7 @@ fn sfu_forwards_frames_to_subscribers_and_replays() {
     assert!(!st.contains("e2ee:"), "the SFU folds no payload into state: {st}");
     assert!(st.contains(&d2), "last digest per publisher is kept: {st}");
     for h in [&mut ha, &mut hb] {
-        assert!(poll_until(h, &peer, &|x| x.contains("e2ee:ab2") && x.contains("e2ee:ab1")), "{:?}", h.state());
+        assert!(poll_until(h, &peer, &|x| x.contains("e2ee:ab2\\ttail") && x.contains("e2ee:ab1\\ttail")), "{:?}", h.state());
     }
     let sc_state = format!("{:?}", hc.state());
     assert!(!sc_state.contains("e2ee:ab"), "the publisher is not sent its own frames");

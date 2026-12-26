@@ -417,6 +417,12 @@ Direct messages are end-to-end encrypted (E2EE) as chapter 17 describes.
 `apps/chat.rce` is generated from `apps/chat-app.rce` and
 `stdlib/lib/crypto.rce` by `scripts/build-chat.sh`.
 
+What a peer sends is checked before it is used. A line that is not an
+operation, a clock out of reach, a key of the wrong shape, an author's
+name used from a second address and a second key bundle for one name are
+dropped and counted in the state field `rejected`; none of them stops the
+replica. A direct message holds at most 8,192 bytes.
+
 The front end `scripts/chat-ui.py` runs `rce host serve apps/chat.rce`
 as a child process and holds no chat state of its own. Each command it
 accepts becomes an event in D, so a session replays:
@@ -432,7 +438,8 @@ accepts becomes an event in D, so a session replays:
 
 It renders two queries of the program that change no state: `View(conv,
 topic)`, one tab-separated line per message (`view`, the message key,
-the author, the flags `new`, `edited`, `deleted` and `e2e`, the text)
-ending with `view-end`, and `Unread`, one line per thread with messages
+the author, the flags `new`, `edited`, `deleted` and `e2e`, the text with
+its backslashes, tabs, newlines and carriage returns written `\\`, `\t`,
+`\n` and `\r`) ending with `view-end`, and `Unread`, one line per thread with messages
 from others after the read marker. Run it with
 `python3 scripts/chat-ui.py [chan ADDR] [peer ADDR]... ann /tmp/ann.log`.

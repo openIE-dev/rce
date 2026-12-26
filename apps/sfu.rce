@@ -78,7 +78,10 @@ step Sfu on ChanRecvDone(req: _r, status: _s, data: d, err: _e)
         var b = ""
         if mf.len() >= 3
             w = copy(mf[0])
+            # the body is the rest of the line: PAYLOAD may hold a tab
             b = copy(mf[2])
+            for i in 3..mf.len()
+                b = b + "\t" + copy(mf[i])
         let f = copy(b).split("\u{1f}")
         let op = if f.len() == 3 or f.len() == 6 then copy(f[0]) else ""
         if op == "sub" and f.len() == 3

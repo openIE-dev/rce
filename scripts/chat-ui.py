@@ -19,16 +19,29 @@ Commands:
   /dms PEER           show the DM thread          /unread  unread counts per thread
   /read               mark the current thread read
   /quit
-Lines starting with an event (e.g. `Poll`) are passed through.
+An event of the program (`Poll`, `Unread`, or one with arguments, for example
+`Show(conv: "general", topic: "")`) is passed through.
 """
 import os, queue, re, subprocess, sys, threading, time
 from positional import read
 
-US = "\x1f"
+MAX_DM = 8192  # bytes, as in apps/chat-app.rce
+EVENT = re.compile(r"^(Poll|Unread)$|^(Setup|Do|Show|View|ChanSendDone|ChanRecvDone|RandomDone)\(")
+
+
+def plain(s):
+    """The text of a View field: its \\\\, \\t, \\n and \\r undone, a line after the
+    first set in, and no other control character, so that a message cannot
+    steer the terminal."""
+    s = re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n", "r": "\r"}.get(m[1], m[1]), s)
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "\ufffd", s.replace("\r\n", "\n"))
+    return s.replace("\n", "\n      ")
 
 
 def q(s):
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace(US, "\\u{1f}") + '"'
+    # RCE source text holds no control character, not even a tab (W-LEX-1, W-LEX-4)
+    s = s.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + re.sub(r"[\x00-\x1f\x7f]", lambda m: "\\u{%x}" % ord(m[0]), s) + '"'
 
 
 class Host:
@@ -88,10 +101,10 @@ def main():
         print(f"\n\x1b[1m── {title} ──\x1b[0m")
         for i, (_, _, who, flags, text) in enumerate(rows, 1):
             fl = set(f for f in flags.split(",") if f)
-            body = "\x1b[2m[deleted]\x1b[0m" if "deleted" in fl else text
+            body = "\x1b[2m[deleted]\x1b[0m" if "deleted" in fl else plain(text)
             tag = (" \x1b[2m(edited)\x1b[0m" if "edited" in fl else "") + (" \x1b[32m🔒\x1b[0m" if "e2e" in fl else "")
             mark = "\x1b[33m●\x1b[0m" if "new" in fl else " "
-            print(f"{mark}{i:3} {who}: {body}{tag}")
+            print(f"{mark}{i:3} {plain(who)}: {body}{tag}")
         sys.stdout.flush()
 
     def key(n):
@@ -143,8 +156,11 @@ def main():
                         h.do("react", k, m[2] if len(m) > 2 else "+1")
                 render(); continue
             if m[0] == "/dm" and len(m) == 3:
+                n = len(m[2].encode())
+                if n > MAX_DM:
+                    print(f"not sent: {n} bytes; a direct message holds at most {MAX_DM}"); continue
                 h.do("dm", m[1], "", m[2]); continue
-            if re.match(r"^[A-Z]\w*(\(|$)", line):
+            if EVENT.match(line):
                 h.send(line); continue
             h.do("post", cur["conv"], cur["topic"], line)
             render()

@@ -26,6 +26,18 @@ intent "chat v1: workspaces, channels and topic threads, DMs and groups, reactio
 # shown with `.utf8()`; a message whose plaintext is not well-formed UTF-8 is
 # dropped and counted in `rejected`.
 #
+# A line from a peer is an op only when it has the shape of one (op_parts);
+# keys and signatures are checked for their length and digits before they are
+# used. Anything else is dropped and counted in `rejected`: no input from a
+# peer makes a step keep the state, so no peer can stop a replica. The first
+# address to use a name keeps it, as does the first bundle with a signature
+# that verifies; a hello (x3dh) counts only with the identity key of that
+# bundle, and never replaces a session.
+#
+# At most WINDOW direct messages to one peer are on the way at a time. The
+# rest wait in `outbox`, so however late one arrives, the ratchet still has
+# its key (MAX_SKIP in crypto).
+#
 # Every public-key operation runs as one job per input (Poll), so
 # each input stays inside the fuel of 6.7 (HC-7a): jobs are queued by the
 # input that makes them and run in order, one per input.
@@ -66,6 +78,73 @@ fn pad(n: u64) -> text
         if s.len_bytes() < 12
             s = "0" + s
     s
+
+# A direct message holds at most MAX_DM bytes: sealing or opening one stays
+# inside the fuel of one input, with a turn of the ratchet.
+const MAX_DM: usize = 8192
+const WINDOW: u64 = 32
+# A clock further ahead of ours than this is not one a peer can have reached.
+const FAR: u64 = 1000000000
+
+# What follows the k-th separator of a text ("" when there are fewer).
+fn rest_after(whole: &text, by: text, k: usize) -> text
+    var rest: List[text] = []
+    var at: usize = 0
+    for piece in whole.split(copy(by))
+        if at >= k
+            rest.push(piece)
+        at += 1
+    return by.join(rest)
+
+# No control characters: they part the fields of ops, keys and views.
+fn clear_text(name: &text) -> bool
+    for ch in name.chars()
+        if ch < " "
+            return false
+    return true
+
+fn clear_names(what: &text, conv: &text, topic: &text) -> bool
+    # these three name a message by its key, whose parts are split by U+001F
+    if what == "edit" or what == "delete" or what == "react"
+        for piece in conv.split("\u{1f}")
+            if not clear_text(&piece)
+                return false
+        return clear_text(topic)
+    return clear_text(conv) and clear_text(topic)
+
+# A clock as an op carries it: 1 to 12 digits (as `pad` writes it), no
+# leading zero.
+fn clock_text(digits: &text) -> bool
+    if not digits.isdigit() or digits.len_bytes() > 12
+        return false
+    return digits.toint().tostr() == digits
+
+# n lowercase hex digits
+fn hex_text(digits: &text, n: usize) -> bool
+    return digits.len_bytes() == n and tohex(unhex(copy(digits))) == digits
+
+# The op in a received line, "address TAB id TAB op": kind, author, clock,
+# conversation, topic and body; or [] when the line holds none. The body is
+# the rest of the line, so it may hold any character.
+fn op_parts(line: &text) -> List[text]
+    let wire = rest_after(line, "\t", 2)
+    let ws = wire.split("\u{1e}")
+    if ws.len() < 6
+        return []
+    if ws[1] == "" or not clear_text(&ws[1]) or not clock_text(&ws[2]) or not clear_names(&ws[0], &ws[3], &ws[4])
+        return []
+    var parts: List[text] = []
+    for i in 0..5
+        parts.push(copy(ws[i]))
+    parts.push(rest_after(&wire, "\u{1e}", 5))
+    return parts
+
+# One field of a view line: backslash, tab, newline and carriage return are
+# written \\, \t, \n and \r, so a message cannot end its line or its field.
+fn one_line(shown: text) -> text
+    let a = "\\\\".join(shown.split("\\"))
+    let b = "\\t".join(a.split("\t"))
+    return "\\r".join("\\n".join(b.split("\n")).split("\r"))
 
 fn hexslice(h: text, lo: usize, hi: usize) -> text = tohex(slice(unhex(h), lo, hi))
 
@@ -158,9 +237,15 @@ step Chat on Setup(me: m, peers: ps)
     wants[next] = "keys"
     emit Random(req: next, n: 96)
 
-step Chat on Do(op: k, conv: c, topic: t, body: b)
+step Chat on Do(op: k0, conv: c, topic: t, body: b)
     clock += 1
     let who = copy(me)
+    # peers drop an op they cannot read, so it is not applied here either
+    var k = "none"
+    if clear_names(&k0, &c, &t) and (k0 != "dm" or (b != "" and b.len_bytes() <= MAX_DM))
+        k = k0
+    else
+        rejected += 1
     if k == "ws"
         workspaces[copy(c)] = copy(b)
     elif k == "ch"
@@ -202,13 +287,15 @@ step Chat on Do(op: k, conv: c, topic: t, body: b)
         # c is the peer's name; the plaintext b never leaves this replica
         messages[dm_conv(copy(who), copy(c)) + "\u{1f}\u{1f}" + pad(clock) + "\u{1f}" + copy(who)] = "e2e:" + tohex(tobytes(copy(b)))
         var q = outbox.get(copy(c)) catch []
+        let first = q.len() == 0
         q.push(pad(clock) + ":" + tohex(tobytes(copy(b))))
         outbox[copy(c)] = q
+        # while messages wait and can be sealed, one flush job is queued
         let s = sessions.get(copy(c)) catch no_ratchet()
-        if s.cks != ""
+        if first and s.cks != ""
             jobs[jtail] = "flush\u{1f}" + copy(c)
             jtail += 1
-    if k != "dm" and k != "read"
+    if k != "dm" and k != "read" and k != "none"
         let wire = copy(k) + "\u{1e}" + copy(who) + "\u{1e}" + clock.tostr() + "\u{1e}" + copy(c) + "\u{1e}" + copy(t) + "\u{1e}" + copy(b)
         for p in peers
             next += 1
@@ -269,7 +356,8 @@ step Chat on Poll
         elif jk == "vb" and f.len() == 3
             let w = copy(f[1])
             let parts = copy(f[2]).split(".")
-            if parts.len() == 4 and ed_verify(copy(parts[1]), unhex(copy(parts[2])), copy(parts[3]))
+            let shaped = parts.len() == 4 and hex_text(&parts[0], 64) and hex_text(&parts[1], 64) and hex_text(&parts[2], 64) and hex_text(&parts[3], 128)
+            if shaped and not bundles.contains(copy(w)) and ed_verify(copy(parts[1]), unhex(copy(parts[2])), copy(parts[3]))
                 bundles[copy(w)] = copy(f[2])
                 if keys.contains("sig") and copy(me) < copy(w) and not sessions.contains(copy(w))
                     next += 1
@@ -306,12 +394,22 @@ step Chat on Poll
         elif jk == "xb" and f.len() == 3
             let w = copy(f[1])
             let parts = copy(f[2]).split(".")
-            if parts.len() == 2
+            let shaped = parts.len() == 2 and hex_text(&parts[0], 64) and hex_text(&parts[1], 64)
+            if not shaped or not (w < me) or sessions.contains(copy(w))
+                rejected += 1
+            elif not keys.contains("sig") or not bundles.contains(copy(w))
+                # our keys or its bundle are not ready: run it again later
+                jobs[jtail] = copy(j)
+                jtail += 1
+            elif not (bundles.get(copy(w)) catch "").startswith(copy(parts[0]) + ".")
+                rejected += 1
+            else
                 let sk = x3dh_resp(keys.get("ik") catch "", keys.get("spk") catch "", copy(parts[0]), copy(parts[1]))
                 jobs[jtail] = "ib\u{1f}" + copy(w) + "\u{1f}" + sk
                 jtail += 1
         elif jk == "ib" and f.len() == 3
-            sessions[copy(f[1])] = ratchet_init_bob(copy(f[2]), keys.get("spk") catch "")
+            if not sessions.contains(copy(f[1]))
+                sessions[copy(f[1])] = ratchet_init_bob(copy(f[2]), keys.get("spk") catch "")
         elif jk == "dec" and f.len() == 6
             let w = copy(f[1])
             if not sessions.contains(copy(w))
@@ -319,7 +417,9 @@ step Chat on Poll
                 jobs[jtail] = copy(j)
                 jtail += 1
             else
-                let o = ratchet_decrypt(sessions.get(copy(w)) catch no_ratchet(), copy(f[3]), copy(f[4]), copy(f[5]))
+                let had = sessions.get(copy(w)) catch no_ratchet()
+                let mute = had.cks == ""
+                let o = ratchet_decrypt(had, copy(f[3]), copy(f[4]), copy(f[5]))
                 if o.ok and valid_utf8(copy(o.plain))
                     sessions[copy(w)] = copy(o.st)
                     let rc = copy(f[2]).toint() as u64
@@ -327,36 +427,50 @@ step Chat on Poll
                         clock = rc
                     if o.plain.len() > 0
                         messages[dm_conv(copy(me), copy(w)) + "\u{1f}\u{1f}" + pad(rc) + "\u{1f}" + copy(w)] = "e2e:" + tohex(o.plain)
-                    if (outbox.get(copy(w)) catch []).len() > 0
+                    # the first message of the peer who starts lets us send
+                    if mute and (outbox.get(copy(w)) catch []).len() > 0
                         jobs[jtail] = "flush\u{1f}" + copy(w)
                         jtail += 1
                 else
                     rejected += 1
         elif jk == "flush" and f.len() == 2
             let w = copy(f[1])
-            var s = sessions.get(copy(w)) catch no_ratchet()
-            if s.cks != ""
+            let s = sessions.get(copy(w)) catch no_ratchet()
+            let q = outbox.get(copy(w)) catch []
+            let at = addr.get(copy(w)) catch ""
+            var on_way: u64 = 0
+            for r1 in iwire.keys()
+                if (ipeer.get(r1) catch "") == at and (iwire.get(r1) catch "").startswith("dm\u{1e}")
+                    on_way += 1
+            if s.cks != "" and q.len() > 0 and on_way >= WINDOW
+                jobs[jtail] = copy(j)
+                jtail += 1
+            elif s.cks != "" and q.len() > 0
                 # an entry is "clock:hex" (the clock of its Do, which keys the
                 # message on both sides), or "" (the empty opener, given a clock now)
-                for e in outbox.get(copy(w)) catch []
-                    let ep = copy(e).split(":")
-                    var rc0: u64 = 0
-                    var pt = ""
-                    if ep.len() == 2
-                        rc0 = copy(ep[0]).toint() as u64
-                        pt = copy(ep[1])
-                    else
-                        clock += 1
-                        rc0 = clock
-                    let sealed = ratchet_encrypt(copy(s), unhex(pt))
-                    s = copy(sealed.st)
-                    let wire = "dm\u{1e}" + copy(me) + "\u{1e}" + rc0.tostr() + "\u{1e}\u{1e}\u{1e}" + copy(sealed.header) + "|" + copy(sealed.body)
-                    next += 1
-                    ipeer[next] = addr.get(copy(w)) catch ""
-                    iwire[next] = copy(wire)
-                    emit ChanSend(req: next, peer: addr.get(copy(w)) catch "", id: next, body: wire, reliable: true)
-                sessions[copy(w)] = s
-                outbox[copy(w)] = []
+                let ep = copy(q[0]).split(":")
+                var rc0: u64 = 0
+                var pt = ""
+                if ep.len() == 2
+                    rc0 = copy(ep[0]).toint() as u64
+                    pt = copy(ep[1])
+                else
+                    clock += 1
+                    rc0 = clock
+                let sealed = ratchet_encrypt(s, unhex(pt))
+                let wire = "dm\u{1e}" + copy(me) + "\u{1e}" + rc0.tostr() + "\u{1e}\u{1e}\u{1e}" + copy(sealed.header) + "|" + copy(sealed.body)
+                next += 1
+                ipeer[next] = copy(at)
+                iwire[next] = copy(wire)
+                emit ChanSend(req: next, peer: at, id: next, body: wire, reliable: true)
+                sessions[copy(w)] = copy(sealed.st)
+                var rest: List[text] = []
+                for i in 1..q.len()
+                    rest.push(copy(q[i]))
+                if rest.len() > 0
+                    jobs[jtail] = copy(j)
+                    jtail += 1
+                outbox[copy(w)] = rest
     next += 1
     emit ChanRecv(req: next, max: 256)
 
@@ -406,93 +520,102 @@ step Chat on ChanSendDone(req: r, status: s, data: _d, err: _e)
 
 step Chat on ChanRecvDone(req: _r, status: _s, data: d, err: _e)
     for line in d.or([])
-        let f = line.split("\t")
-        if f.len() == 3
-            let o = copy(f[2]).split("\u{1e}")
-            if o.len() == 6 and not got.contains(op_id(copy(o)))
-                got[op_id(copy(o))] = 1
-                let k = copy(o[0])
-                let who = copy(o[1])
-                let rc = copy(o[2]).toint() as u64
-                let c = copy(o[3])
-                let t = copy(o[4])
-                let b = copy(o[5])
-                addr[copy(who)] = copy(f[0])
-                if rc > clock and k != "dm"
-                    clock = rc
-                if k == "ws"
-                    workspaces[copy(c)] = copy(b)
-                elif k == "ch"
-                    channels[copy(c)] = copy(b)
-                elif k == "conv"
-                    convs[copy(c)] = copy(b)
-                elif k == "post" or k == "file"
-                    let mk = copy(c) + "\u{1f}" + copy(t) + "\u{1f}" + pad(rc) + "\u{1f}" + copy(who)
-                    messages[copy(mk)] = copy(k) + ":" + copy(b)
-                    # edits and deletes of it that arrived first
-                    var hk = held.keys()
-                    hk.sort()
-                    for h0 in hk
-                        let w0 = (held.get(copy(h0)) catch "").split("\u{1e}")
-                        if w0.len() == 6 and copy(w0[3]) == copy(mk)
-                            let _ = held.remove(copy(h0))
-                            let hrc = copy(w0[2]).toint() as u64
-                            if deleted.contains(copy(mk))
-                                if copy(w0[0]) == "delete" and hrc < (deleted.get(copy(mk)) catch 0)
-                                    deleted[copy(mk)] = hrc
-                            else
-                                if copy(w0[0]) == "edit"
-                                    if hrc > (edited.get(copy(mk)) catch 0)
-                                        messages[copy(mk)] = "post:" + copy(w0[5])
-                                        edited[copy(mk)] = hrc
-                                else
-                                    messages[copy(mk)] = "deleted"
-                                    deleted[copy(mk)] = hrc
-                elif k == "react"
-                    let rk = copy(c) + "\u{1f}" + copy(t) + "\u{1f}" + copy(who)
-                    if reactions.contains(rk)
-                        let _ = reactions.remove(rk)
-                    else
-                        reactions[rk] = 1
-                elif k == "presence"
-                    presence[copy(who)] = copy(b)
-                elif k == "join"
-                    calls[copy(c) + "\u{1f}" + copy(who)] = 1
-                elif k == "leave"
-                    let ck = copy(c) + "\u{1f}" + copy(who)
-                    if calls.contains(ck)
-                        let _ = calls.remove(ck)
-                elif k == "track"
-                    tracks[copy(c) + "\u{1f}" + copy(who) + "\u{1f}" + copy(t)] = copy(b)
-                elif k == "edit" or k == "delete"
-                    let mf = copy(c).split("\u{1f}")
-                    if mf.len() == 4 and copy(mf[3]) == copy(who) and not messages.contains(copy(c))
-                        # the message has not arrived yet: hold this until it does
-                        held[op_id(copy(o))] = copy(f[2])
-                    elif k == "delete" and deleted.contains(copy(c))
-                        # several deletes of one message: the first (by clock) is kept on every replica
-                        if rc < (deleted.get(copy(c)) catch 0)
-                            deleted[copy(c)] = rc
-                    elif mf.len() == 4 and copy(mf[3]) == copy(who) and not deleted.contains(copy(c))
-                        if k == "edit"
-                            if rc > (edited.get(copy(c)) catch 0)
-                                messages[copy(c)] = "post:" + copy(b)
-                                edited[copy(c)] = rc
+        let sender = copy(line.split("\t")[0])
+        let o = op_parts(&line)
+        if o.len() != 6
+            rejected += 1
+        elif not got.contains(op_id(copy(o)))
+            let k = copy(o[0])
+            let who = copy(o[1])
+            let rc = copy(o[2]).toint() as u64
+            let c = copy(o[3])
+            let t = copy(o[4])
+            let b = copy(o[5])
+            if who == me or rc > clock + FAR or (addr.get(copy(who)) catch copy(sender)) != sender
+                rejected += 1
+                continue
+            got[op_id(copy(o))] = 1
+            addr[copy(who)] = sender
+            if rc > clock and k != "dm"
+                clock = rc
+            if k == "ws"
+                workspaces[copy(c)] = copy(b)
+            elif k == "ch"
+                channels[copy(c)] = copy(b)
+            elif k == "conv"
+                convs[copy(c)] = copy(b)
+            elif k == "post" or k == "file"
+                let mk = copy(c) + "\u{1f}" + copy(t) + "\u{1f}" + pad(rc) + "\u{1f}" + copy(who)
+                messages[copy(mk)] = copy(k) + ":" + copy(b)
+                # edits and deletes of it that arrived first
+                var hk = held.keys()
+                hk.sort()
+                for h0 in hk
+                    let late = held.get(copy(h0)) catch ""
+                    let w0 = late.split("\u{1e}")
+                    if w0.len() > 5 and copy(w0[3]) == copy(mk)
+                        let _ = held.remove(copy(h0))
+                        let hrc = copy(w0[2]).toint() as u64
+                        if deleted.contains(copy(mk))
+                            if copy(w0[0]) == "delete" and hrc < (deleted.get(copy(mk)) catch 0)
+                                deleted[copy(mk)] = hrc
                         else
-                            messages[copy(c)] = "deleted"
-                            deleted[copy(c)] = rc
-                elif k == "bundle"
-                    jobs[jtail] = "vb\u{1f}" + copy(who) + "\u{1f}" + copy(b)
-                    jtail += 1
-                elif k == "x3dh"
-                    jobs[jtail] = "xb\u{1f}" + copy(who) + "\u{1f}" + copy(b)
-                    jtail += 1
-                elif k == "dm"
-                    let hb = b.split("|")
-                    if hb.len() == 2
-                        next += 1
-                        wants[next] = "dm\u{1f}" + copy(who) + "\u{1f}" + rc.tostr() + "\u{1f}" + copy(hb[0]) + "\u{1f}" + copy(hb[1])
-                        emit Random(req: next, n: 32)
+                            if copy(w0[0]) == "edit"
+                                if hrc > (edited.get(copy(mk)) catch 0)
+                                    messages[copy(mk)] = "post:" + rest_after(&late, "\u{1e}", 5)
+                                    edited[copy(mk)] = hrc
+                            else
+                                messages[copy(mk)] = "deleted"
+                                deleted[copy(mk)] = hrc
+            elif k == "react"
+                let rk = copy(c) + "\u{1f}" + copy(t) + "\u{1f}" + copy(who)
+                if reactions.contains(rk)
+                    let _ = reactions.remove(rk)
+                else
+                    reactions[rk] = 1
+            elif k == "presence"
+                presence[copy(who)] = copy(b)
+            elif k == "join"
+                calls[copy(c) + "\u{1f}" + copy(who)] = 1
+            elif k == "leave"
+                let ck = copy(c) + "\u{1f}" + copy(who)
+                if calls.contains(ck)
+                    let _ = calls.remove(ck)
+            elif k == "track"
+                tracks[copy(c) + "\u{1f}" + copy(who) + "\u{1f}" + copy(t)] = copy(b)
+            elif k == "edit" or k == "delete"
+                let mf = copy(c).split("\u{1f}")
+                if mf.len() == 4 and copy(mf[3]) == copy(who) and not messages.contains(copy(c))
+                    # the message has not arrived yet: hold this until it does
+                    held[op_id(copy(o))] = rest_after(&line, "\t", 2)
+                elif k == "delete" and deleted.contains(copy(c))
+                    # several deletes of one message: the first (by clock) is kept on every replica
+                    if rc < (deleted.get(copy(c)) catch 0)
+                        deleted[copy(c)] = rc
+                elif mf.len() == 4 and copy(mf[3]) == copy(who) and not deleted.contains(copy(c))
+                    if k == "edit"
+                        if rc > (edited.get(copy(c)) catch 0)
+                            messages[copy(c)] = "post:" + copy(b)
+                            edited[copy(c)] = rc
+                    else
+                        messages[copy(c)] = "deleted"
+                        deleted[copy(c)] = rc
+            elif (k == "bundle" or k == "x3dh" or k == "dm") and not clear_text(&b)
+                rejected += 1
+            elif k == "bundle"
+                jobs[jtail] = "vb\u{1f}" + copy(who) + "\u{1f}" + copy(b)
+                jtail += 1
+            elif k == "x3dh"
+                jobs[jtail] = "xb\u{1f}" + copy(who) + "\u{1f}" + copy(b)
+                jtail += 1
+            elif k == "dm"
+                let hb = b.split("|")
+                if hb.len() != 2 or hb[1].len_bytes() > 2 * MAX_DM + 32
+                    rejected += 1
+                else
+                    next += 1
+                    wants[next] = "dm\u{1f}" + copy(who) + "\u{1f}" + rc.tostr() + "\u{1f}" + copy(hb[0]) + "\u{1f}" + copy(hb[1])
+                    emit Random(req: next, n: 32)
 
 # An op's identity: (author, the author's clock when it was sent).
 fn op_id(o: List[text]) -> text
@@ -522,17 +645,13 @@ step Chat on Show(conv: c, topic: t)
                 let h = copy(v).split(":")
                 line = unhex(copy(h[1])).utf8()
             elif v.startswith("post:")
-                let ps = copy(v).split(":")
-                line = copy(ps[1])
-                var i: usize = 2
-                while i < ps.len() bound 4096
-                    line = line + ":" + copy(ps[i])
-                    i += 1
+                line = rest_after(&v, ":", 1)
             else
                 line = copy(v)
             if edited.contains(copy(mk)) and not deleted.contains(copy(mk))
                 line = line + " (edited)"
-            emit Display(data: copy(f[3]) + ": " + line + "\n")
+            # a line after the first is set in, so it cannot pass for a message
+            emit Display(data: copy(f[3]) + ": " + "\n    ".join(line.split("\n")) + "\n")
 
 # Unread counts per thread: messages from others after the read marker.
 event Unread
@@ -553,7 +672,8 @@ step Chat on Unread
 
 # The thread view for a front end (scripts/chat-ui.py): one line per message
 # in (clock, author) order, tab-separated: "view", the message key, author,
-# flags ("new" after the read marker, "edited", "deleted", "e2e"), text.
+# flags ("new" after the read marker, "edited", "deleted", "e2e"), text (as
+# one_line writes it).
 # Ends with "view-end". Reads only; changes no state.
 event View(conv: text, topic: text)
 
@@ -576,17 +696,12 @@ step Chat on View(conv: c, topic: t)
                 let h = copy(v).split(":")
                 line = unhex(copy(h[1])).utf8()
             elif v.startswith("post:")
-                let ps = copy(v).split(":")
-                line = copy(ps[1])
-                var i: usize = 2
-                while i < ps.len() bound 4096
-                    line = line + ":" + copy(ps[i])
-                    i += 1
+                line = rest_after(&v, ":", 1)
             else
                 line = copy(v)
             if edited.contains(copy(mk)) and not deleted.contains(copy(mk))
                 flags = flags + "edited,"
-            emit Display(data: "view\t" + copy(mk) + "\t" + copy(f[3]) + "\t" + flags + "\t" + line + "\n")
+            emit Display(data: "view\t" + copy(mk) + "\t" + copy(f[3]) + "\t" + flags + "\t" + one_line(line) + "\n")
     emit Display(data: "view-end\n")
 
 # ---------------------------------------------------------------- stdlib/lib/crypto.rce (generated, do not edit here)
@@ -811,7 +926,7 @@ pub fn unhex(h: text) -> List[i64]
     let cs = h.chars()
     var out: List[i64] = []
     var i: usize = 0
-    while i + 1 < cs.len() bound 4096
+    while i + 1 < cs.len() bound 1048576
         out.push(hexval(copy(cs[i])) * 16 + hexval(copy(cs[i + 1])))
         i += 2
     return out
@@ -1188,8 +1303,13 @@ pub fn ratchet_init_alice(sk: text, bob_spk: text, fresh: text) -> Ratchet
 pub fn ratchet_init_bob(sk: text, spk: text) -> Ratchet
     return Ratchet(dhs: copy(spk), dhs_pub: pubkey(spk), dhr: "", rk: sk, cks: "", ckr: "", ns: 0, nr: 0, pn: 0, skipped: {})
 
+# Bob cannot send before Alice's first message has arrived: he has no sending
+# chain yet. Then nothing is sealed and header and body are "" (a sealed body
+# is never empty: it holds a tag).
 pub fn ratchet_encrypt(r: Ratchet, pt: List[i64]) -> Sealed
     var s = r
+    if s.cks == ""
+        return Sealed(st: s, header: "", body: "")
     let mk = ck_msg(copy(s.cks))
     s.cks = ck_next(copy(s.cks))
     let header = copy(s.dhs_pub) + "." + s.pn.tostr() + "." + s.ns.tostr()
@@ -1197,11 +1317,23 @@ pub fn ratchet_encrypt(r: Ratchet, pt: List[i64]) -> Sealed
     s.ns = s.ns + 1
     return Sealed(st: s, header: header, body: body)
 
+# A message number as ratchet_encrypt writes it: 1 to 18 digits.
+fn is_count(t: &text) -> bool
+    for c in t.chars()
+        if c < "0" or c > "9"
+            return false
+    return t.len_bytes() > 0 and t.len_bytes() < 19
+
+# 32 bytes as lowercase hex.
+fn is_key(t: &text) -> bool = t.len_bytes() == 64 and tohex(unhex(copy(t))) == t
+
+# Open a message. One that is malformed, forged or already opened leaves the
+# state as it was: `st` is then `r`, `ok` is false and `plain` is empty.
 pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Opened
     var s = copy(r)
     let h = header.split(".")
-    if h.len() != 3
-        return Opened(st: s, ok: false, plain: [])
+    if h.len() != 3 or not (is_key(&h[0]) and is_count(&h[1]) and is_count(&h[2]))
+        return Opened(st: r, ok: false, plain: [])
     let dh = copy(h[0])
     let pn = copy(h[1]).toint()
     let n = copy(h[2]).toint()
@@ -1210,11 +1342,15 @@ pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Ope
         let mk0 = s.skipped.get(copy(sk_id)) catch ""
         let _ = s.skipped.remove(sk_id)
         let p0 = open(unhex(mk0), nonce12(n), tobytes(copy(header)), body)
-        return Opened(st: s, ok: p0.len() == 0 or p0[0] != -1, plain: p0)
+        # a forged message must not use up the key of the real one
+        if p0.len() > 0 and p0[0] == -1
+            return Opened(st: r, ok: false, plain: [])
+        return Opened(st: s, ok: true, plain: p0)
     if dh != s.dhr
         # skip the rest of the old receiving chain, then a DH ratchet step
         if s.ckr != ""
-            while s.nr < pn and s.nr < MAX_SKIP bound 64
+            let last = if pn < s.nr + MAX_SKIP then pn else s.nr + MAX_SKIP
+            while s.nr < last bound 64
                 s.skipped[copy(s.dhr) + "|" + s.nr.tostr()] = ck_msg(copy(s.ckr))
                 s.ckr = ck_next(copy(s.ckr))
                 s.nr = s.nr + 1
@@ -1230,6 +1366,10 @@ pub fn ratchet_decrypt(r: Ratchet, header: text, body: text, fresh: text) -> Ope
         let k2 = kdf_rk(copy(s.rk), x25519(copy(s.dhs), copy(dh)))
         s.rk = tohex(slice(copy(k2), 0, 32))
         s.cks = tohex(slice(k2, 32, 64))
+    # No receiving chain yet: the header names the key we started from, which is
+    # public, so only a forger can have sent this.
+    if s.ckr == ""
+        return Opened(st: r, ok: false, plain: [])
     while s.nr < n and n - s.nr <= MAX_SKIP bound 64
         s.skipped[copy(s.dhr) + "|" + s.nr.tostr()] = ck_msg(copy(s.ckr))
         s.ckr = ck_next(copy(s.ckr))
