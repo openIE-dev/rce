@@ -46,7 +46,7 @@ RUNS = re.compile(r"CARGO_BIN_EXE_|\brce\(&\[|\brun\(&\[|\[RCE\b|\"\$RCE\"|\bRCE
 DASH_LIT = re.compile(r"[\"']-{1,2}[A-Za-z][\w-]*")
 CARGO_RUN = re.compile(r"cargo run [^\n]*--bin rce[\w-]* [^\n]*?-- (.*)")
 AFTER_DASHES = re.compile(r"(?<![\w-])--?[A-Za-z]")
-SKIP_DIRS = ("ide/vendor/", "stdlib/vectors/", "lang/corpus/", "tree-sitter/src/")
+SKIP_DIRS = ("ide/vendor/", "vc/vendor/", "stdlib/vectors/", "lang/corpus/", "tree-sitter/src/")
 TEXT = SHELLISH + CODE + (".toml", ".json", ".lean", ".txt", ".rce", ".scala", ".html", ".tsv", "Dockerfile")
 
 

@@ -1,7 +1,6 @@
 //! Ignored timing probe for the MLS hot path (one host input per operation).
 use rce_spec_check::host::{Host, MemStore};
 use rce_spec_check::parse::parse;
-use std::path::Path;
 #[path = "support/flat.rs"]
 mod flat;
 

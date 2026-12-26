@@ -9,7 +9,6 @@
 use rce_spec_check::host::{Host, MemStore, replay};
 use rce_spec_check::parse::parse;
 use sha2::{Digest, Sha256};
-use std::path::Path;
 #[path = "support/flat.rs"]
 mod flat;
 

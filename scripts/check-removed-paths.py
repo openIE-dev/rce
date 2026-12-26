@@ -22,7 +22,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_FILES = {"spec/proposals/LEDGER.md"}
-SKIP_DIRS = ("ide/vendor/", "stdlib/vectors/")
+SKIP_DIRS = ("ide/vendor/", "vc/vendor/", "stdlib/vectors/")
 TEXT = (".md", ".rce", ".rs", ".sh", ".py", ".yml", ".yaml", ".toml", ".lean", ".txt", ".js", ".ts")
 PATH = re.compile(
     r"(?<![\w.-])(?:\$\{?\w+\}?/|\.\./|\./)*"
