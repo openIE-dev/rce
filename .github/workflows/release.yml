@@ -33,8 +33,11 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { name: linux-x86_64,   os: ubuntu-latest,    target: "",            exe: rce }
-          - { name: linux-aarch64,  os: ubuntu-24.04-arm, target: "",            exe: rce }
+          # A Linux build runs on systems with the C library (glibc) of the
+          # machine that built it or a newer one, so the two are built on the
+          # oldest runner; a step below checks the result.
+          - { name: linux-x86_64,   os: ubuntu-22.04,     target: "",            exe: rce }
+          - { name: linux-aarch64,  os: ubuntu-22.04-arm, target: "",            exe: rce }
           - { name: macos-aarch64,  os: macos-latest,     target: "",            exe: rce }
           - { name: windows-x86_64, os: windows-latest,   target: "",            exe: rce.exe }
           - { name: wasm32-wasip1,  os: ubuntu-latest,    target: wasm32-wasip1, exe: rce.wasm }
@@ -53,10 +56,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spec/checker
-          key: release-${{ matrix.name }}
+          key: release-${{ matrix.name }}-${{ matrix.os }}
+      # Without this the Windows build needs VCRUNTIME140.dll, which a Windows
+      # without the Visual C++ runtime does not have.
+      - name: Link the C runtime into the Windows build
+        if: matrix.name == 'windows-x86_64'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Build rce
         working-directory: spec/checker
         run: cargo build --release --locked --bin rce ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      - name: No glibc newer than 2.34 needed
+        if: startsWith(matrix.name, 'linux-')
+        working-directory: spec/checker/target/release
+        run: |
+          objdump -T rce > symbols.txt
+          if grep -E 'GLIBC_2\.(3[5-9]|[4-9][0-9])' symbols.txt; then echo "needs a glibc newer than 2.34"; exit 1; fi
       - name: Package
         run: |
           dir=spec/checker/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release
@@ -82,6 +96,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: The Windows build needs no Visual C++ runtime
+        run: |
+          tar -xzf dist/rce-windows-x86_64.tar.gz -C "$RUNNER_TEMP"
+          objdump -p "$RUNNER_TEMP/rce/rce.exe" | grep 'DLL Name' | tee dlls.txt
+          ! grep -qi vcruntime dlls.txt
       - name: Checksums
         working-directory: dist
         run: sha256sum rce-*.tar.gz > SHA256SUMS && cat SHA256SUMS

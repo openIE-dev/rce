@@ -18,7 +18,8 @@ image.
   pins one commit, where COMMIT is the 12-hex-digit short hash of the
   release `rce-<commit>`. Only the 30 newest commit releases remain (the
   release workflow deletes older ones), so an older commit cannot be pinned
-  this way. `rce version` prints the commit.
+  this way. `rce version` prints the commit. The Linux builds need glibc 2.34
+  or newer (Ubuntu 22.04, Debian 12, RHEL 9 or later).
 - Container: `ghcr.io/openie-dev/rce:latest`, or `ghcr.io/openie-dev/rce:<commit>`
   to pin, where `<commit>` is the full 40-hex-digit commit hash. The image runs `rce` as an unprivileged user with the working
   directory `/srv` and the volume `/data`. To build it yourself:

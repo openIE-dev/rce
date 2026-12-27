@@ -7,7 +7,8 @@
 #
 # RCE_INSTALL_DIR chooses the directory (default ~/.local/bin); RCE_RELEASE_BASE
 # replaces the release download URL (a mirror, or a test). The archive is
-# checked against the release's SHA256SUMS before anything is installed.
+# checked against the release's SHA256SUMS before anything is installed, and an
+# rce already in the directory is replaced only by one that starts here.
 set -eu
 
 repo="openIE-dev/rce"
@@ -37,7 +38,8 @@ sha256() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+new=
+trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
 base="${RCE_RELEASE_BASE:-https://github.com/$repo/releases/download/$tag}"
 archive="rce-$name.tar.gz"
 fetch "$base/$archive" "$tmp/$archive"
@@ -52,9 +54,16 @@ tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$dir"
 exe=rce
 [ "$name" = windows-x86_64 ] && exe=rce.exe
-cp "$tmp/rce/$exe" "$dir/$exe"
-chmod +x "$dir/$exe"
-"$dir/$exe" version
+new="$dir/.new-$$-$exe"
+cp "$tmp/rce/$exe" "$new"
+chmod +x "$new"
+if ! "$new" version; then
+  echo "rce install: this build of $tag does not start on this system; nothing installed" >&2
+  [ "$os" != Linux ] || echo "  the Linux builds need glibc 2.34 or newer (musl systems such as Alpine have none)" >&2
+  echo "  build from source: git clone https://github.com/$repo && cd rce/spec/checker && cargo build --release --bin rce" >&2
+  exit 1
+fi
+mv -f "$new" "$dir/$exe"
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) echo "add $dir to PATH to run rce" ;;

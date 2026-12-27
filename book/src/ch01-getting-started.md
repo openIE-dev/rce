@@ -22,7 +22,10 @@ curl -fsSL https://raw.githubusercontent.com/openIE-dev/rce/main/scripts/install
 installs that commit's release instead (the 30 newest commit releases are
 kept), and the environment variable
 `RCE_INSTALL_DIR` chooses another directory. The script refuses to install
-an archive whose digest does not match. An archive holds `rce` and its
+an archive whose digest does not match, and replaces an installed `rce` only
+by one that starts on the machine. The Linux builds need glibc, the C library
+of most Linux systems, at version 2.34 or newer: Ubuntu 22.04, Debian 12,
+RHEL 9 or later. An archive holds `rce` and its
 licence files, nothing else.
 
 To build `rce` from source instead, you need Rust. The repository pins the

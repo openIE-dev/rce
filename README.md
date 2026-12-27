@@ -109,7 +109,9 @@ points at the newest; there is no typed version number, and
 newest `rce-<commit>` releases and deletes older ones, so a commit can be
 pinned by its release only while it is among those 30. To install the newest on Linux (x86_64,
 aarch64), macOS (Apple silicon) or Windows (Git Bash), checked against the
-release's SHA256SUMS:
+release's SHA256SUMS (the Linux builds need glibc 2.34 or newer: Ubuntu
+22.04, Debian 12, RHEL 9 or later; on Alpine, which has no glibc, build from
+source or use the container image):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/openIE-dev/rce/main/scripts/install.sh | sh
